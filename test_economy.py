@@ -7,6 +7,19 @@ import persistence as p
 
 
 class EconomyTests(unittest.TestCase):
+    def test_forge_with_exact_stock(self):
+        world = c.run("recipe smelt consumes ore x2, tin x2 produces bar\n"
+                      "setup { hold a ore x2 hold a tin x2 }\n"
+                      "forge smelt by a")
+        self.assertEqual(world.inventory,
+                         {("a", "ore"): 0, ("a", "tin"): 0, ("a", "bar"): 1})
+
+    def test_forge_with_one_unit_short(self):
+        with self.assertRaisesRegex(c.TypeError, "unbacked-forge: a lacks tin x2"):
+            c.run("recipe smelt consumes ore x2, tin x2 produces bar\n"
+                  "setup { hold a ore x2 hold a tin x1 }\n"
+                  "forge smelt by a")
+
     def test_unknown_and_inline_forge_rejected(self):
         with self.assertRaisesRegex(c.TypeError, "unknown-recipe:"):
             c.run("setup { hold a ore x1 }\nforge nope by a")
