@@ -1,0 +1,4 @@
+author {
+    invent claim("mithril-blade exists") by pip as c1
+}
+promote c1 when evidence >= 2 with backing(c1), witness(zoe)

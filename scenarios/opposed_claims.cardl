@@ -1,0 +1,5 @@
+opposes claim("king-alive"), claim("king-dead")
+propose claim("king-alive") by pip as c1
+propose claim("king-dead") by pip as c2
+promote c1 when evidence >= 2 with witness(a), witness(b)
+promote c2 when evidence >= 2 with witness(c), witness(d)

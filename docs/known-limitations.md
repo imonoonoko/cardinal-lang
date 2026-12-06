@@ -1,0 +1,53 @@
+# Known limitations
+
+The honest list, as of language v7.0 / release 0.1.0. The claims ledger in
+the README says what is enforced; this file says what is not, and what is
+deliberately not attempted.
+
+## Open by design decision still to make
+
+- **The host boundary is not specified yet.** Verification starts from
+  registries — witnesses, events, backing — supplied by the host. Cardinal
+  guarantees that, given a registry, nothing becomes a fact without passing
+  the gate; it does not guarantee the registry itself is honest. Actor
+  identity (`by <actor>`) is the author's declaration, checked against
+  declarations but not authenticated. Who may register evidence, and how
+  actors are authenticated, is the project's top open item.
+
+## Open, with the shape of the answer known
+
+- **Claims are strings, not structured predicates.** Contradiction
+  detection covers only author-declared `opposes` pairs, checked at the
+  promotion gate. Two claims that contradict each other in meaning but
+  were never declared as opposing can coexist as facts.
+- **LLM output is not journaled as a replay input.** A world built with an
+  external generation provider can be serialized and restored, but not
+  replayed from its log; replay covers deterministic providers.
+- **The completeness audit is being refreshed.** The 54-item language
+  completeness checklist was last fully scored against an older revision
+  of the specification. Rather than ship stale scores, the audit is not
+  included in this release; it will return once re-scored against the
+  current specification.
+
+## Limits of the current implementation
+
+- **Type soundness is tested, not proven.** A deterministic property-based
+  harness generates hundreds of well-typed and ill-typed programs per run
+  and has found no counterexample so far; that is evidence, not a proof,
+  and the project does not call it one.
+- **Lexer corner (v7.0).** A hyphen joins an identifier only when followed
+  by a letter or underscore, so `n-1` reads as subtraction — but a name
+  minus a name still needs spaces (`x-val - y-val`), and identifiers
+  containing a hyphen followed by a digit (such as `phase-2`) cannot be
+  written. See SPEC §2.1.
+- **The reference interpreter is Python.** It is written for inspection
+  and cross-checking, not performance.
+
+## Deliberately absent
+
+- **No concurrency.** Determinism and a single writer are load-bearing
+  for replay and for the evidence model; parallel execution is not a
+  roadmap item.
+- **No loops or recursion in the language.** Repetition is expressed as
+  bounded `repeat` counts and as world time (`tick`), so every program
+  terminates and stays inside its declared execution limits.

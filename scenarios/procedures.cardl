@@ -1,0 +1,16 @@
+recipe make-blade consumes ore produces blade
+setup { hold goron ore x2 }
+actor goron
+proc smith() {
+    forge make-blade by goron
+}
+proc spread(seed: str) author {
+    invent seed by goron as rumor
+}
+call smith()
+call smith()
+let stock = count(goron, blade)
+propose stock by goron as blades
+author { call spread("the smith has returned") }
+promote blades when evidence >= 2 with material(blade), witness(zoe)
+promote rumor when evidence >= 2 with witness(milla), witness(zoe)

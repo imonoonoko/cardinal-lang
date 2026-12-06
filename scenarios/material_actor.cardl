@@ -1,0 +1,8 @@
+gate threshold 1
+setup {
+    hold alice ore x1
+}
+propose claim("ore exists") by bob as c1
+promote c1 when evidence >= 1 with material(ore)
+propose claim("ore exists") by alice as c2
+promote c2 when evidence >= 1 with material(ore)

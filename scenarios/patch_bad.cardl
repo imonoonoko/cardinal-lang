@@ -1,0 +1,4 @@
+recipe make-mithril-blade consumes mithril-ore x1 produces mithril-blade
+amend p1 layer L2 by gm origin ai {
+    forge make-mithril-blade by goron
+}

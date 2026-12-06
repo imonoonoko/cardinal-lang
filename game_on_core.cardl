@@ -1,0 +1,9 @@
+recipe make-mithril-blade consumes mithril-ore x1 produces mithril-blade
+setup {
+    hold goron mithril-ore x1
+}
+forge make-mithril-blade by goron
+propose claim("moonstone exists") by pip as rumor
+promote rumor when evidence>=1 with backing(c1)
+propose quest("Recover the mithril blade") by milla as recovery
+promote recovery when evidence>=2 with witness(tom), log_ref(#event42)

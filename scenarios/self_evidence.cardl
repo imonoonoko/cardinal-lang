@@ -1,0 +1,3 @@
+log "hello"
+propose claim("mithril-blade exists") by pip as c1
+promote c1 when evidence >= 2 with log_ref(#line1), witness(zoe)

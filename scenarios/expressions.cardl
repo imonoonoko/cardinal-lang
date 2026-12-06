@@ -1,0 +1,8 @@
+gate threshold 1
+setup {
+    hold goron mithril-ore x2
+}
+propose claim("ore exists") by goron as c1
+promote c1 when evidence >= count(goron, mithril-ore) - 1 with material(mithril-ore)
+propose (count(goron, mithril-ore) * 10 + 1) by pip as n1
+promote n1 when evidence >= 1 + 1 with witness(milla), log_ref(#event42)

@@ -1,0 +1,6 @@
+setup { hold tom wheat x2 }
+actor tom
+rule delivery "village delivery law"
+rule internal "village records"
+propose quest("deliver wheat") by tom as q1
+promote q1 when evidence >= 2 with witness(milla), log_ref(#event42)

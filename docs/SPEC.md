@@ -1,0 +1,823 @@
+# Cardinal 言語仕様 SPEC v7.0
+
+**AIが運営し続ける世界のための言語。**（キャッチフレーズ、2026-12-06 決定）
+
+位置づけ：Cardinal は「AIが運営者（マスター）である世界」を前提にした専用言語。ゲームはその応用の一つであり、対象はAIが運営し続ける世界一般（シミュレーション、仮想空間、コミュニティ等）に広がる。SAOのカーディナル・システムの再現を掲げ、AIが法の内側で常駐のマスターであり続ける言語とする（詳細は PHILOSOPHY.md の2026-12-06決定）。
+著者（AI／人間）は Cardinal で世界と物語を書き、実行時ランタイムは検証と昇格だけを行う。
+LLM 呼び出しは著者時間にのみ存在し、実行時ループからは型レベルで到達できない。
+
+## 1. 中核原則の言語化（6項目）
+
+### 1.1 提案（propose）：発言・主張は一級の値であり、事実ではない
+- `propose <expr> by <actor> as <id>` は `Proposal<T>` 型の値を生む。
+- 提案の対象には一般式を使える。値と評価規則は §4.8 を参照。
+- `Proposal<T>` は世界の事実（`Fact<T>`）へ暗黙変換できない。変換は `promote` 経由のみ。
+- 例：NPCの発言、プレイヤーの主張、クエスト提案はすべてまず Proposal になる。
+
+### 1.2 昇格（promote）：証拠と閾値が構文に組み込まれる
+- `promote <proposal> when evidence >= <threshold> with <proof...>` が唯一の Fact 化経路。
+- 証拠は `Evidence` 型の蓄積（素材の実在、第三者の裏付け、イベントログ参照）でなければならない。
+- 閾値未満の promote はコンパイル時ではなく検証時に loud に失敗する（silent に通さない）。
+
+### 1.3 資源は保存型（線形型）：経済が物理学
+- 資源型 `Resource` は線形型：複製・暗黙の破棄ができない。生成は `mint` ではなく
+  宣言部で定義したレシピによる変換（`forge <recipe> by <actor>`、§4.22）でのみ書ける。
+- 素材裏付けのないアイテム・通貨の生成は実行前の型検査で `unbacked-forge` として拒否する。実行時にも在庫を照合する。借用は §4.2 の規則に従って静的に検査する。
+- 資源の移動・消滅・新規生成は §4.22 の transfer／discard／draw（源泉予算内）だけが正規経路であり、amend 内の hold は `hold-in-amend:` で拒否する。
+
+### 1.4 著者時間と実行時間の分離
+- `author { ... }` ブロックと author 宣言付き手続きの本文だけが LLM 呼び出し（`narrate`、`invent` 等）を含む効果を持てる。
+- 実行時文脈での narrate／invent は型エラー `author-effect-in-runtime` になる。tick と amend の本文も実行時の文脈に属する。
+- 生成時の呼び出しと証拠による昇格の関係は §4.9 を参照。
+
+### 1.5 決定性
+- `rng(seed)` はシード付き乱数の唯一の源で、種ごとに独立した決定的な列を持つ（§4.10）。時刻・環境への暗黙アクセスは無い。
+- 全ての状態変化は `log` プリミティブでイベントログへ記録され、再生可能でなければならない。
+
+### 1.6 隔離（quarantine）と出所（provenance）
+- 検証に失敗した Proposal は `quarantine` へ送られる構文があり、黙って捨てられない。
+- 提案と借用中の資源の出所は `origin of <ident>` で読める（§4.11）。
+
+## 2. 文法（EBNF）
+
+構文解析は文と式の形を決め、型検査は配置・名前・型・効果を検査する。例えば裸の `hold` と `narrate` はどちらも文として解析できる。型検査まで通る配置は §2.3 に示す。amend の試行時に行う検証は §6 に従う。
+
+### 2.1 字句
+
+| 種別 | 正規表現 | 読み方 |
+|---|---|---|
+| IDENT | `[A-Za-z_](?:[A-Za-z0-9_]\|-[A-Za-z_])*` | 大文字小文字を区別する。ハイフンは直後が英字または `_` の場合だけ名前に含める。 |
+| NUM | `[0-9]+` | 十進の非負整数。符号は別トークン。小数リテラルはない。 |
+| STRING | `"(?:[^"\\]\|\\[\s\S])*"` | 二重引用符。改行も内容に含む。バックスラッシュは次の1文字と組になる。式で値に変換するときは CR・LF を保存し、JSON のエスケープを解釈する。 |
+| 空白・コメント | `\s+`、`//[^\r\n]*` | ともに読み飛ばす。改行をまたぐ文、同一行の連続した文を許す。 |
+
+`my-count-1` は名前 `my-count`、減算記号、整数 `1` に分かれる。`x-val-y-val` は単一の名前になるため、名前同士の減算は `x-val - y-val` と書く。
+
+比較記号 `>= <= == !=` は2文字で1トークン。単独記号は `{ } ( ) [ ] , # + - * / % < >`。残る文字はその文字自身を種別とする1文字トークンになり、これにより `=`、`:`、version の `.` も読める。閉じない二重引用符は字句エラー。未知文字を文頭に置くと `unknown statement` となる。セミコロンによる区切り、単引用符文字列、ブロックコメントはない。最後に EOF を置く。
+
+### 2.2 生成規則
+
+引用符は端末、角括弧は省略可、波括弧は0回以上の反復を表す。ident・integer・string はそれぞれ IDENT・NUM・STRING を1個消費する。
+
+    program        := { stmt } EOF
+    block          := "{" { stmt } "}"
+    stmt           := version_decl | limits_decl | module_decl | import_stmt | export_decl
+                    | declaration | setup_block | hold_stmt | opposes_decl | propose_stmt
+                    | invent_stmt | promote_stmt | revive_stmt | retract_stmt | quarantine_stmt
+                    | forge_stmt | transfer_stmt | discard_stmt | draw_stmt | enact_stmt
+                    | log_stmt | narrate_stmt | author_block | tick_block | repeat_stmt
+                    | emit_stmt | on_decl | if_stmt | view_stmt | let_stmt | call_stmt | amend_block
+    declaration    := world_decl | actor_decl | rule_decl | recipe_decl | worth_decl
+                    | source_decl | gate_decl | proc_def
+    version_decl   := "version" integer "." integer
+    limits_decl    := "limits" "{" [ limit { "," limit } ] "}"
+    limit          := ident ":" expr
+    module_decl    := "module" ident
+    import_stmt    := "import" ident [ "(" ident { "," ident } ")" ]
+    export_decl    := "export" declaration
+    world_decl     := "world" ident
+    actor_decl     := "actor" ident
+    rule_decl      := "rule" ident string
+    recipe_decl    := "recipe" ident "consumes" resource_list "produces" resource_list
+    worth_decl     := "worth" ident "=" positive_integer
+    source_decl    := "source" ident "budget" positive_integer
+    gate_decl      := "gate" "threshold" positive_integer
+    positive_integer := integer                      (* 数値 > 0。先行ゼロ可 *)
+    proc_def       := "proc" ident "(" [ param { "," param } ] ")" [ "author" ] block
+    param          := ident ":" (scalar | "list" "[" scalar "]")
+    scalar         := "int" | "bool" | "str"
+    setup_block    := "setup" block
+    hold_stmt      := "hold" ident ident required_count
+    required_count := fused_count | "x" count_digits
+    fused_count    := IDENT                          (* 全体が x[1-9][0-9]* *)
+    count_digits   := NUM                            (* 全体が [1-9][0-9]* *)
+    resource_list  := resource { "," resource }
+    resource       := ident [ fused_count ]
+    opposes_decl   := "opposes" expr "," expr
+    propose_stmt   := "propose" expr "by" ident "as" ident
+    invent_stmt    := "invent" expr "by" ident "as" ident
+    promote_stmt   := "promote" evidence_clause
+    revive_stmt    := "revive" evidence_clause
+    retract_stmt   := "retract" evidence_clause
+    evidence_clause:= ident "when" "evidence" [ ">=" expr ] "with" proof_list
+    proof_list     := proof { "," proof }
+    proof          := ("backing" | "material" | "witness") "(" ident ")" | "log_ref" "(" "#" ident ")"
+    quarantine_stmt:= "quarantine" ident "because" string
+    forge_stmt     := "forge" ident "by" ident
+    transfer_stmt  := "transfer" resource "from" ident "to" ident
+    discard_stmt   := "discard" resource "by" ident
+    draw_stmt      := "draw" resource "from" "source" "by" ident
+    enact_stmt     := "enact" ident
+    log_stmt       := "log" string
+    narrate_stmt   := "narrate" string
+    author_block   := "author" block
+    tick_block     := "tick" [ expr ] block
+    repeat_stmt    := "repeat" expr block
+    emit_stmt      := "emit" ident
+    on_decl        := "on" ident block
+    if_stmt        := "if" expr block [ "else" ( block | if_stmt ) ]
+    view_stmt      := "view" ident ident "as" ident "in" block
+    let_stmt       := "let" ident "=" expr
+    call_stmt      := "call" ident "(" [ expr { "," expr } ] ")"
+    amend_block    := "amend" ident "layer" layer "by" ident "origin" ("user" | "ai") [ "with" proof_list ] block
+    layer          := "L0" | "L1" | "L2" | "L3"
+    expr           := and_expr { "or" and_expr }
+    and_expr       := not_expr { "and" not_expr }
+    not_expr       := "not" not_expr | comparison
+    comparison     := additive [ ("==" | "!=" | "<" | "<=" | ">" | ">=") additive ]
+    additive       := multiplicative { ("+" | "-") multiplicative }
+    multiplicative := unary { ("*" | "/" | "%") unary }
+    unary          := "-" unary | postfix
+    postfix        := atom { "[" expr "]" }
+    atom           := integer | string | "(" expr ")" | "[" [ expr { "," expr } ] "]"
+                    | ("origin" | "status") "of" ident | "rng" "(" expr ")" | "len" "(" expr ")"
+                    | "count" "(" ident "," ident ")" | ident "(" string ")" | "true" | "false" | ident
+
+- version・worth・source・gate の末尾の NUM に続けられるのは EOF、閉じ波括弧、または and／or 以外の IDENT。version の成分は先行ゼロを取り除いて比較する。limits の値は構文上は式で、型検査では既知の制限キーと、正の整数を表す単一の NUM を要求する。
+- 個数は `hold sam ore x3` と `hold sam ore x 3` の両形がある。recipe・transfer・discard・draw の省略可能な個数は融合形のみで、省略時は1。
+- 回数つき `tick n { … }` の AST は `repeat n { tick { … } }`。amend の本文以下には、ブロックを介しても別の amend を書けない。
+- 原子の名前に続く `of` は origin／status のときだけ消費する。括弧つきの rng は常に式1個、len は引数が単一の STRING トークンなら従来の汎用呼出し、それ以外は式1個。count は先頭引数が IDENT なら識別子2個、それ以外は汎用呼出し。汎用呼出しの引数は文字列1個。裸の true／false は真偽値、not は not_expr の先頭で単項演算子となる。and／or は中置位置で演算子、原子位置では名前となる。添字は連鎖でき、負の式も構文上は添字になる。型と範囲は §4.26 に従う。
+
+### 2.3 配置（構文解析＋型検査）
+
+○ はその位置で受理される例があること、× は配置による棄却を示す。列は直接の親を表し、if はトップレベル直下の場合。内側の if は外側の実行文脈を引き継ぐ。module は import で読み込むソース、proc は呼び出して本文も検査した結果。amend 列は外側のプログラムの型検査時点であり、試行・昇格の結果は §6 で定める。
+
+| 文 | トップレベル | setup | author | tick | view | if | repeat | on | proc | amend 本文 | module |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `version` | ○ | × | × | × | × | × | × | × | × | × | × |
+| `limits` | ○ | × | × | × | × | × | × | × | × | × | × |
+| `module` | × | × | × | × | × | × | × | × | × | × | ○ |
+| `import` | ○ | × | × | × | × | × | × | × | × | × | ○ |
+| `export` | ○ | × | × | × | × | ○ | × | × | × | ○ | ○ |
+| `world` | ○ | × | × | × | × | ○ | × | × | × | ○ | ○ |
+| `actor` | ○ | × | × | × | × | ○ | × | × | × | ○ | ○ |
+| `rule` | ○ | × | × | × | × | ○ | × | × | × | ○ | ○ |
+| `recipe` | ○ | × | × | × | × | × | × | × | × | ○ | ○ |
+| `worth` | ○ | × | × | × | × | × | × | × | × | ○ | ○ |
+| `source` | ○ | × | × | × | × | × | × | × | × | ○ | ○ |
+| `gate` | ○ | × | × | × | × | × | × | × | × | ○ | ○ |
+| `proc` | ○ | × | × | × | × | × | × | × | × | ○ | ○ |
+| `setup` | ○ | × | × | × | × | ○ | × | × | × | ○ | ○ |
+| `hold` | × | ○ | × | × | × | × | × | × | × | ○ | × |
+| `opposes` | ○ | × | × | × | × | × | × | × | × | ○ | ○ |
+| `propose` | ○ | × | × | ○ | ○ | ○ | ○ | ○ | ○ | ○ | × |
+| `invent` | × | × | ○ | × | × | × | × | × | ○ | ○ | × |
+| `promote` | ○ | × | × | ○ | ○ | ○ | ○ | ○ | ○ | ○ | × |
+| `revive` | ○ | × | × | ○ | ○ | ○ | ○ | ○ | ○ | ○ | × |
+| `retract` | ○ | × | × | ○ | ○ | ○ | ○ | ○ | ○ | ○ | × |
+| `quarantine` | ○ | × | × | ○ | ○ | ○ | ○ | ○ | ○ | ○ | × |
+| `forge` | ○ | × | × | ○ | × | ○ | ○ | ○ | ○ | ○ | × |
+| `transfer` | ○ | × | × | ○ | × | ○ | ○ | ○ | ○ | ○ | × |
+| `discard` | ○ | × | × | ○ | × | ○ | ○ | ○ | ○ | ○ | × |
+| `draw` | ○ | × | × | ○ | × | ○ | ○ | ○ | ○ | ○ | × |
+| `enact` | ○ | × | × | ○ | ○ | ○ | ○ | ○ | ○ | ○ | × |
+| `log` | ○ | × | × | ○ | ○ | ○ | ○ | ○ | ○ | ○ | × |
+| `narrate` | × | × | ○ | × | × | × | × | × | ○ | ○ | × |
+| `author` | ○ | × | × | × | × | ○ | × | × | × | ○ | × |
+| `tick` | ○ | × | × | ○ | ○ | ○ | ○ | ○ | ○ | ○ | × |
+| `repeat` | ○ | × | × | ○ | ○ | ○ | ○ | ○ | ○ | ○ | × |
+| `emit` | ○ | × | × | ○ | ○ | ○ | ○ | ○ | ○ | ○ | × |
+| `on` | ○ | × | × | × | × | × | × | × | × | × | × |
+| `if` | ○ | × | × | ○ | ○ | ○ | ○ | ○ | ○ | ○ | × |
+| `view` | ○ | × | × | ○ | ○ | ○ | ○ | ○ | ○ | ○ | × |
+| `let` | ○ | × | × | ○ | ○ | ○ | ○ | ○ | ○ | ○ | × |
+| `call` | ○ | × | ○ | ○ | ○ | ○ | ○ | ○ | ○ | ○ | × |
+| `amend` | ○ | × | × | ○ | × | ○ | ○ | × | × | × | × |
+
+- version は主プログラム先頭に1回、module はモジュール先頭に読み込み名と同名で置ける。limits は主プログラムに1回。setup は検査対象の文列の先頭に置く（宣言の収集と先行する on の扱いは §4 参照）。その本文は hold のみ。
+- export は対象の宣言と同じ配置条件を持ち、独立の AST 種別を作らない。if 内では world・actor・rule の配置が外側の program 文脈を引き継ぐ。proc の著者効果には author 標識と author からの呼出しが必要。view の借用中は手続き経由も資源変更を制限する。
+- amend の本文検査の多くは試行まで遅延するため、例えば裸の hold も外側の型検査を通る。author は L1・L2 の本文ではこの段階で拒否される。
+
+### 2.4 文脈キーワードと予約パターン
+
+予約語は無い。以下の綴りはすべて IDENT であり、文法が名前を要求する位置では識別子として使える。例えば `actor tick`、`actor promote`、`rule if "s"`、`let count = 1`、`actor true`、素材名 and、`proc log() {}` は受理される。
+
+| 綴り | キーワードとして使う位置 | 識別子として使える位置 |
+|---|---|---|
+| `version` `limits` `module` `import` `export` | 版・制限・モジュール指示の文頭 | 宣言名など |
+| `world` `actor` `rule` `recipe` `worth` `gate` `proc` `opposes` | 宣言の文頭 | 宣言名など |
+| `source` | 宣言の文頭、draw の from の直後 | 宣言名など |
+| `setup` `hold` `propose` `invent` `promote` `revive` `retract` `quarantine` `forge` `transfer` `discard` `draw` `enact` | 各文の先頭 | 宣言名など |
+| `log` `narrate` `tick` `repeat` `emit` `on` `view` `let` `call` `amend` | 各文の先頭 | 宣言名など |
+| `if` `else` | 分岐の開始、後続分岐 | 宣言名など |
+| `author` | ブロックの先頭、proc の後置標識 | 宣言名など |
+| `by` `as` `in` `from` `to` | 主体・別名・view 本文・資源の移動元と移動先の導入 | 宣言名・素材名など |
+| `when` `evidence` `with` `because` | 証拠条件、証拠列、隔離理由の導入 | 宣言名など |
+| `consumes` `produces` `budget` `threshold` `x` | recipe・source・gate の句、hold の分離形個数 | 宣言名・素材名など |
+| `layer` `L0` `L1` `L2` `L3` `user` `ai` | amend の層指定と発案元 | 宣言名など |
+| `origin` `status` `of` | amend の origin、式の origin of／status of | 宣言名など |
+| `count` `rng` `len` | 式の呼出し（§2.2 の振り分け） | 宣言名・裸の参照など |
+| `true` `false` `and` `or` `not` | 真偽リテラル、論理演算子 | 宣言名など。式位置は §2.2 に従う |
+| `backing` `material` `witness` `log_ref` | proof の先頭 | 宣言名など |
+| `int` `bool` `str` `list` | proc の型注釈 | 宣言名など |
+| `line<N>`（予約パターン） | `line[0-9]+` に完全一致する内部イベント名。emit／on は reserved-event:。外部イベントとして登録しても log_ref の証拠から除外する | actor line3 などの宣言名 |
+
+## 3. 既存シナリオの Cardinal 表現（照合対象、第2歩で同一結果を検証する）
+
+### 3.1 ピップの主張棄却
+    propose claim("mithril-blade exists") by pip as c1
+    promote c1 when evidence >= 1 with backing(c1)   // 裏付けなし -> 検証失敗
+    quarantine c1 because "no material backing"
+
+### 3.2 ゴロンの素材裏付け鍛冶
+    recipe make-mithril-blade consumes mithril-ore x1 produces mithril-blade
+    forge make-mithril-blade by goron
+    // mithril-ore を所持していない場合、この文は型検査で書けない
+
+### 3.3 クエスト昇格
+    propose quest("deliver wheat") by tom as q1
+    promote q1 when evidence >= 2 with witness(milla), log_ref(#event42)
+
+### 3.4 ユイの隔離と復活（2026-12-05 追加、オノコ承認）
+SAO作中でカーディナルがユイを「余分な異物」と判定し削除しようとした件に対応する検証シナリオ。Cardinalでは削除ではなく隔離→復活で扱う（信条5：間違いは消さず、隔離する）。
+    propose entity("wisp") by system as y1        // 世界に属さない出所の実体が現れる
+    quarantine y1 because "foreign-entity: no provenance in this world"
+    // 削除の構文は存在しないため、y1 は出所つきで隔離され続ける
+    revive y1 when evidence >= 2 with witness(ren), log_ref(#salvage-log)
+    // 裏付け（目撃と保存ログ）が揃えば、世界の事実として復活できる
+合格条件：隔離までは自動で進み、証拠が揃うまで復活せず、揃えば復活すること。削除に相当する遷移が言語に存在しないこと自体も確認対象とする。
+
+## 4. 決定事項（第1歩後半で確定、2026-12-05。正本 sim の実態に即す）
+
+### 4.1 Evidence の合成規則
+- Evidence は「相異なる出所IDの集合」であり、重み付けは v0 では導入しない（重みは将来の拡張予約のみ）。
+- 強さは相異なる証拠の個数 `count = |evidence|` で測る。同一出所の重複登録は合成ではなくエラー
+  `duplicate-evidence: <id>` として loud に失敗する（水増しを型ではなく検証で弾く、正本 sim と同一）。
+- 証拠の種別は material（素材の実在）／witness（第三者の裏付け）／log_ref（イベントログ参照）／backing（ホストによる証明）の4種で、
+  いずれも1件として数える。ただし同一対象への同一出所は種別が違っても1件まで（二重計数の禁止）。
+- `material(x)` は提案者（`propose ... by <actor>` の actor）自身の在庫に x が1個以上あるときだけ成立する。
+  正本 sim の主張検証で作り手に素材の所持を求める規則（`maker-lacks-material`）に対応する。
+- `backing(target)` は、ホストが渡す対象から証明済み出所IDへの対応表に target が登録されているときに成立する。
+  重複判定には対応表から得た出所IDを使う。
+- promote／revive の明示閾値は1以上とする。リテラル 0 は著者時間に拒否し、計算した閾値は実行時に検査する（§4.8）。
+- 閾値：一般の promote は宣言された gate（無宣言時2）を下限とし、番号付き個体（numbered-instance）を対象とする
+  主張は有意性閾値 `>= 5` を適用する（正本 sim の significance-threshold と同一）。
+  閾値未満は `below-threshold: count=<n> < threshold=<m>` で loud に失敗する。
+- 存在しない対象を指す証拠は `missing-evidence: <id>` で失敗する（捏造証拠の受理禁止）。
+- `log_ref` の証拠対象は、ホストが `run(events=...)` で登録した外部イベントに限る。
+  文の実行時に残る行番号は `world.log` の記録専用である。`line<N>`（N は ASCII 数字1文字以上）は予約名であり、
+  ホストが登録しても `log_ref` は `missing-evidence` で失敗する。
+- 証拠の対象束縛（v3.0、S1）：witness／log_ref／backing の各登録は、ホストが登録簿側で
+  「どの対象についての証拠か」を宣言しなければならない。`run`／`resume` の `witnesses`／`events` は
+  ID の集合に加えて ID→束縛情報の辞書を受理し、束縛情報は `{"about": (<対象ID>, ...)}` を必須とし、
+  任意で `{"expression": "<正規表記>"}` を持てる。`backing` の値は従来の出所ID文字列、または
+  `{"source": <出所ID>, "about": (...), "expression": ...}` の辞書とする。
+  verify は数える証拠すべてについて (a) 登録が存在する、(b) 登録の `about` に対象ID
+  （promote／revive では提案ID、amend ではパッチID）が含まれる、(c) 登録に `expression` がある場合は
+  対象の正規表記と完全一致する、を検査する。いずれかを欠く証拠は数えず、
+  `unbound-evidence: <id>`（detail は `no-binding`／`wrong-subject`／`expression-mismatch`）の
+  VerifyError として失敗する（§4.3 の区分どおり隔離し、実行は継続する）。
+- 従来の素の集合・文字列で登録された証拠は「束縛なし」として扱い、昇格には使えない（存在しても数えない）。
+  黙って数える経路は残さない。これは意味論の非互換変更であり、移行はホストが登録を束縛つき形式へ
+  書き換えることで行う（版の扱いは §4.23）。
+- 自己証拠の排除（v3.0、S1）：出所IDが提案者（amend ではパッチの actor）と一致する witness、および
+  解決後の出所IDが提案者と一致する backing は、`self-evidence: <id>` の VerifyError として数えない。
+  log_ref の出所はイベントIDであり行為者ではないため自己判定の対象外とする（内部イベントの除外は従来どおり）。
+  material は対象外とする：material の意味自体が「提案者本人の在庫の実在」であり、自己であることが
+  要件であって欠陥ではない。この非対称は意図的なものである。
+- 再生ログ（§4.12）の区間は、素の登録については従来の文字列配列形式を保ち、束縛つき登録については
+  ID→束縛情報（`about` は配列）の辞書形式で保持する。どちらの形式も読み戻せる後方互換な拡張であり、
+  形式版は言語版と独立に扱う（§4.19）。
+
+### 4.2 線形型の借用（borrow）規則
+- `view <holder> <material> as <name> in { ... }` は、所有者と素材の組を読み取り専用で借用する。
+  式中の name は int 型で、評価のたびに現在の在庫数（未所持なら 0）を読む。スナップショットは作らない。
+- 在庫のキーは (holder, material) なので、同じ素材でも所有者が違えば別資源となる。view 本文では、入れ子の tick や分岐も含め、forge と amend をそれぞれ `borrow-violation: forge`、`borrow-violation: amend` の型エラーとして拒否する。forge を含む手続きの呼び出しも §4.15 に従って拒否する。
+- 同じ資源に異なる名前で同時に view を開ける。入れ子で同名を使うと内側の借用が優先され、内側を抜けると外側の借用が再び見える。閉じた借用名は式の文脈に従って解決する。対応する宣言がなければ、提案対象全体の裸の名前は `undeclared rule: <name>`、rng の引数などに現れる裸の名前は `borrow-escape: <name>`、`origin of` の参照は `proposal unavailable: <name>` となる。
+- 提案に保存されるのは読み取った個数であり、借用参照の寿命は延びない。
+
+### 4.3 エラー形式
+位置情報はエラーの構造化フィールドに保持する。位置つき表示と互換文字列の使い分けは §4.16 に従う。
+- 検証失敗は構造化された `VerifyError { code, proposal, detail }` として提案の理由とイベントログに記録し、実行を続ける。
+  証拠の検証に失敗した提案は隔離する。正本 sim と共通のコードは `missing-evidence:`／`duplicate-evidence:`／`below-threshold:`。
+- `invalid-state:` は状態に合わない操作を示す言語固有の拡張である（4.6参照）。正本 sim は提案を状態機械として公開していないため、対応するコードを持たない。
+- `unbound-evidence:`／`self-evidence:` も言語固有の拡張である（§4.1、v3.0 で新設）。正本 sim の証拠モデルは無束縛であり対応するコードを持たない。照合ハーネスは各ケースの意図どおりの束縛を登録して受理／棄却・主 code の一致を保つ（§4.4）。
+- `count-mismatch:` は sim／mod-core 側だけで発生する。言語には証拠リストと別に件数を宣言する欄がなく、インタプリタにこのコードの生成経路はない。
+  証拠から算出した件数を閾値と比較し、不足は `below-threshold:` とする。
+- トップレベルの型エラーは実行開始前に `TypeError`（`ProgramError` のサブクラス）として送出する。amend 本文の型エラーはパッチの先頭の理由に記録し、試行前にパッチを隔離する。
+
+### 4.4 Unison 検証オラクル／正本 sim との対応表
+| Cardinal | 正本 sim（検証オラクル） |
+|---|---|
+| `propose ... as <id>` | PROPOSALS.md の提案エントリ／proposals-*.jsonl の1行 |
+| `promote ... when evidence >= n with ...` | bridge の昇格ゲート（evidence 照合・count 一致検査） |
+| Evidence 集合・count | rule の `evidence: [str]` と `count = len(evidence)` |
+| `forge consumes ... produces ...` | world／npc_econ の素材裏付け鍛冶（所持なしは受理不可） |
+| `quarantine <id> because ...` | World2.quarantine（隔離と revive の経路） |
+| `author { ... }`（narrate／invent） | llm_proposer／quest_proposer の生成入口のみ |
+| `rng(seed)`／`log` | persistence の rng ハッシュ照合つき決定性／イベントログ |
+| VerifyError の code | sim の検証エラー文字列（missing-evidence 等） |
+- Unison は当面この対応表の検証オラクルとして残し、Cardinal インタプリタ v0 の照合は
+  「同一シナリオで sim と同一の受理／棄却・同一 code」を合格条件とする。
+- v3.0 の束縛意味論（§4.1）について、正本 sim は無束縛モデルであるため、照合ハーネス
+  （crosscheck_sim）は各ケースの意図どおりの束縛を言語側へ登録した上で従来の受理／棄却・主 code の
+  一致を保つ。束縛を欠く登録が言語側で `unbound-evidence:` になるのは、sim より厳しい意図的な
+  乖離であり、照合の対象外としてここに明記する（黙って照合を外すことはしない）。
+
+### 4.5 hold の位置づけ（宣言文）
+`hold` は初期在庫の宣言であり、プログラムまたは amend 本文の最初の文として置く `setup {` ブロック内でのみ使える。
+本文には hold 宣言を並べ、`}` で閉じる。ブロック外の hold は著者時間のハードエラー（`ProgramError`）となる。
+各宣言はその行番号と文面で `world.log` に残り、amend の出所は `patch_log` に残る。
+4.1 の予約名とこの宣言規則により、REVIEW_20261206 の F1・F2 を解消した。
+
+### 4.6 状態遷移とエラー意味論
+
+| 操作 | proposed から | quarantined から | promoted から | retracted から |
+|---|---|---|---|---|
+| promote | 昇格検証 | `invalid-state:` | `invalid-state:` | `invalid-state:` |
+| revive | `invalid-state:` | 昇格検証 | `invalid-state:` | 昇格検証（新しい証拠） |
+| retract | `invalid-state:` | `invalid-state:` | 成功で retracted、失敗で promoted のまま | `invalid-state:` |
+| quarantine | quarantined、理由追記 | 理由追記 | `invalid-state:` | `invalid-state:` |
+| enact | `invalid-state:` | `invalid-state:` | 消費位置を確認、状態不変 | `invalid-state:` |
+
+昇格検証は成功で promoted、失敗で quarantined となる。状態違反は VerifyError を記録して実行を続ける。未知の提案IDは ProgramError とする。enact には従来どおり静的な昇格可能性の検査も適用する。
+
+### 4.7 型検査
+
+手続きは定義を先に分類し、呼び出しごとに本文を展開して型検査する（§4.15）。
+
+- rule と actor の宣言はトップレベル全体で有効。裸の名前による propose は宣言済みの rule を参照し、その名前が提案の式になる。未宣言なら `undeclared rule: <name>`。actor 宣言が一つでもあれば、propose／invent／forge／amend の by は宣言済み actor に限る。
+- rule 名、提案 ID、パッチ ID の再定義はそれぞれ `repeated rule`、`repeated proposal`、`repeated patch`。提案は文順に登録し、未登録の参照は `line {n}: proposal unavailable: {pid}`、1未満の整数リテラルによる閾値は `line {n}: invalid threshold: {literal}` とする。
+- setup はプログラムまたは amend 本文の先頭だけに置ける。中身は hold 宣言に限り、外側の hold は型エラーになる。
+- forge は actor ごとに素材の消費と生成を順に追跡する。他者の在庫や消費済みの素材は裏付けにならない。amend の後は在庫が静的に不明となり、以降の forge も `unbacked-forge` になる。
+- enact に先立ち、同じ提案への promote または revive が必要。試みがなければ `implicit-conversion`。実行時に昇格済みなら enact を記録し、他の状態なら `invalid-state:` を記録する。
+- author ブロックはトップレベルに限り、本文には narrate、invent、著者手続きへの call を書ける。invent の ID はプログラム全体の提案として登録し、後続の promote／revive／enact／quarantine から参照できる。実行時文脈の著者効果は `author-effect-in-runtime`。amend 本文内の author ブロックは世界の状態に依存せず静的に判定できるため、パッチの隔離ではなくプログラム検査時点の TypeError とする（amend ヘッダの検査が即時であるのと同列）。view の静的検査は §4.2 に定める。
+- tick は前後の在庫・提案状態を共有し、各文を順に処理する。world／actor／rule の宣言はトップレベルに限る。
+- amend 本文は宣言位置の在庫と提案状態のコピーで検査する。本文で登録した提案は後続文の型検査からは見えない。L0 は本文の型検査に進む前に隔離する。
+
+### 4.8 式と値の体系（Expressions and values）
+
+可視な let 変数は式の原子として使え、宣言時の型と値を持つ（§4.14）。
+
+式の値は整数（`int`）、真偽値（`bool`）、文字列（`str`）、同種スカラリスト（`list[T]`、§4.26）の4種類。`rng(seed)` は通常の評価では種ごとの列から次の値を取り、条件式内では列を進めず最初の値を返す（§4.10）。
+文は記述順に実行し、`count(holder, material)` はその文の実行時点の在庫数を整数で返す。在庫がなければ 0 となる。
+文字列リテラルはエスケープを復号する。`name("引数")` の値は呼び出しの正規表記を表す文字列。
+宣言済み rule の裸の名前は propose／invent の対象全体にだけ使え、値はその名前の文字列となる。未宣言なら `undeclared rule` となる。
+
+演算子の優先順位は次の表の下ほど高い。括弧で評価順を指定できる。同じ優先順位の二項演算は左結合で、比較は1回まで。
+
+| 演算子 | オペランドと結果 |
+|---|---|
+| `or` | bool 同士の論理和。左が true なら右を評価しない。 |
+| `and` | bool 同士の論理積。左が false なら右を評価しない。 |
+| `not` | bool の否定。 |
+| `== != < <= > >=` | 等値・不等値は同じ型同士、順序比較は int 同士に適用し、bool を返す。 |
+| `+ -` | int 同士の加減算。+ は str 同士、または list[T] 同士の連結にも使える（§4.26）。 |
+| `* / %` | int 同士の積・商・余り。商はゼロ方向に丸め、余りは `a - (a / b) * b` とする。 |
+| 単項 `-` | int の符号反転。 |
+| 後置 `[i]` | list[T] の int 添字にある要素 T を返す。 |
+
+著者時間に両オペランドを型検査する。型の不一致や式の一部での rule 参照は `type-mismatch` の TypeError、
+除算・剰余の除数がリテラル 0 なら `division by zero` の TypeError となる。実行時に除数が 0 なら ProgramError となる。
+promote／revive の閾値は int に限る。リテラル 0 は著者時間の TypeError、動的な式には実行時に gate の下限を適用する。
+
+propose は評価値を `Proposal.value` に、式の正規表記を `Proposal.expression` に保存する。invent の保存規則は §4.9 で定める。
+正規表記では単項・二項演算を括弧で囲み、文字列を Unicode を保った JSON 文字列として表す。
+たとえば `1 + 2 * 3` の値は 7、正規表記は `(1 + (2 * 3))` となる。昇格した事実には提案の `Proposal.expression` を保存する。
+
+### 4.9 author ブロックの実行意味論と生成プロバイダ
+
+- 生成は「生成プロバイダ」を通じて行う。プロバイダは `name` 属性と `narrate(seed) -> str`、
+  `invent(seed, actor) -> str` を持つ差し替え可能なインターフェース（`GenerationProvider`）である。
+  `run`／`resume` のキーワード引数 `provider` で渡し、省略時の既定は決定的なモックプロバイダ
+  （`MockProvider`、name は "mock"、種をそのまま返す）である。回帰テストはモックだけで再現可能でなければならない。
+- `author { ... }` 内の文は記述順に実行する。`narrate "文字列"` は種文字列をプロバイダへ渡し、
+  生成文をログ項目の `narration` に、出所（`provider` 名と `generated` フラグ）とともに記録する。
+  narrate は提案も事実も作らない（語ることは存在させることではない）。
+- `invent 式 by actor as ID` は式の正規表記を種としてプロバイダへ渡し、生成文を `expression` とする
+  Proposal を登録する。`value` は種式の評価値である。出所として `origin="author"`、`generated=True`、
+  `provider` 名を Proposal とログの双方に記録する。invent の ID はプログラム全体の提案名前空間に
+  登録され（§4.7）、後続の promote／revive／quarantine／enact から参照できる。
+  生成された提案も通常の Proposal であり、事実への昇格には既存の証拠ゲート（promote／revive）を
+  通らなければならない。裏付けを欠く生成提案は昇格時に隔離され、事実にならない。
+- 生成失敗の意味論：プロバイダが `GenerationError` を送出した場合、実行は継続する。
+  invent の失敗は、種の正規表記を expression とする Proposal を `generation-failed:` の
+  VerifyError つきで隔離し、理由とともに記録する。narrate の失敗は `generation-failed:` の
+  VerifyError を世界エラーとログに記録する。どちらの場合も生成の試みを黙って捨てない
+  （信条5）。`GenerationError` 以外の例外はプロバイダの欠陥として伝播し、loud に失敗する。
+- 構造的保証：プロバイダへ到達できるのは author ブロックの実行経路だけである。型検査は
+  ブロック外の narrate／invent と、tick／amend 本文内の author ブロック自体を
+  `author-effect-in-runtime` で拒否し（amend の試行実行で生成が二重に走ることも防ぐ）、
+  実行器もブロック外へ漏れた著者効果を ProgramError で拒否する（二重の防御）。
+  プロバイダ呼び出しは著者文の実行瞬間だけに起き、通常の文・tick・amend の試行と適用・
+  証拠検証では呼ばれない（コスト原則：推論は昇格・生成の瞬間だけ）。
+- 実LLM接続はアダプタとして分離する。`lang/gemini_provider.py` の `GeminiProvider`
+  （name は "gemini"）は Gemini コネクタのヘルパーをサブプロセスで呼び出す。
+  コア（cardinal.py）は通信処理を持たず、APIキーにも触れない。
+
+### 4.10 決定的な乱数
+
+`rng(seed)` は int 型の種に対応する決定的な乱数列から、0 以上 2⁶³ 未満の int を返す。int 以外の種は `type-mismatch` の型エラーとなる。
+
+- 通常の評価では `rng_state[str(seed)]` に保存された前回の状態を使う。初回の前回状態は種そのものとする。状態に `0x9E3779B97F4A7C15` を加えて 2⁶⁴ を法とした値を次の状態とし、SplitMix64 の最終化を施した値の下位 63 ビットを結果とする。
+- 次の状態を保存し、`rng_log` に `seed`、種ごとに 1 から数える `draw`、結果の `value`、式の位置を示す `line` を記録する。同じ種を再評価するたびに列が進む。新規実行で同じ種の列を再現できる。
+- 条件式内では種を前回状態として計算し、常にその種の最初の値を返す。`rng_state` と `rng_log` は更新しない（§4.13）。
+
+### 4.11 出所の参照と保持
+
+- `origin of <name>` は提案の出所を str で返す。通常の提案は `proposed by <actor> at line <line>; status: <status>`、author 由来の提案は `generated by <actor> via provider <provider> at line <line>; status: <status>` となる。昇格済みなら、ソート済みの証拠 ID をコンマと空白で連結し、末尾に `; evidence: <ids>` を付ける。
+- 有効な借用名にも参照可能な提案名にも該当しない名前（未知名や前方参照）は、`run` 内の型検査で `TypeError`（`ProgramError` の派生型）となる。提案が未実行の分岐にある場合など、型検査を通過しても実行時の世界に提案がなければ `ProgramError` となる。どちらも診断は `proposal unavailable: <name>`。
+- `facts[id]` は式文字列を保持する。promote／revive 成功時は `fact_provenance[id]` に提案の `actor`、`line`、`origin`（`propose` または `author`）、`generated`、`provider`、証拠 ID のリスト `evidence`、式文字列 `expression` を記録する。
+- 有効な借用名の出所は `resource_provenance[(holder, material)]` から読む。hold は `source="hold"` と `line` を記録し、`held by <holder> (declared at line <line>)` を返す。forge は生成した各素材に `source="forge"`、`actor`、`line`、消費素材と個数の辞書 `consumes` を記録し、`forged by <actor> at line <line>` を返す。記録がなければ `unrecorded origin: <holder> <material>` を返す。
+
+### 4.12 永続化と再生
+
+`persistence.serialize_world` は世界を JSON 文書 `{"format":"cardinal-lang-world","version":1,"world":{…}}` に変換する。オブジェクトのキーをソートし、区切りをコンマとコロンに固定し、非 ASCII 文字をエスケープしない。`world_hash` はこの文字列を UTF-8 にしたバイト列の SHA-256（小文字の16進表記）。`save_world` と `load_world` は同じ UTF-8 表現をファイルに書き、読み戻す。
+
+| 世界フィールド | ワイヤ表現 |
+|---|---|
+| `inventory`, `resource_provenance` | 各項目を `[holder, material, 件数または由来辞書]` とする行配列。行の正規化 JSON 順にソートする。在庫は件数が 0 の行も保存し、復元時に Counter に戻す。 |
+| `proposals`, `patches` | ID をキーに全フィールドを持つレコードを保存する。本文の raw 文字列と順序を保持する。tuple フィールドは配列で表し、スキーマに従い tuple に戻す。Proposal.value は `{"type":タグ,"value":値}` とし、スカラと null のタグは int、bool、str、null。list タグには elem を加える（§4.26）。 |
+| `facts`, `fact_provenance` | ID をキーとする文字列または由来辞書。由来辞書の evidence はリスト。 |
+| `errors` | VerifyError の順序付き配列。各要素は code、proposal、detail を持つレコード。 |
+| `log`, `patch_log`, `rng_log` | ログ辞書の順序付き配列。 |
+| `rng_state` | シードの文字列表現から現在の整数状態への辞書。 |
+| `snapshots` | patch ID ごとに inventory、proposals、facts、errors、log、fact_provenance、resource_provenance、rng_state、rng_log を上と同じ形式で保存する。復元後も §6.4 の巻き戻しを実行できる。 |
+
+ログや由来辞書のように値の型が固定されない場所では、tuple・VerifyError・Counter を `{"$type":タグ,"data":内容}` で識別する。タグはそれぞれ tuple、error、counter で、内容は配列、エラーレコード、ソート済みのキーと値の行配列。通常の辞書が `$type` キーを含む場合は dict タグで包む。この規則は入れ子にも適用する。プロバイダ実体や checker 等の実行時内部状態は保存対象外とする。
+
+`deserialize_world` は不正な JSON、重複キー、形式名やバージョンの不一致、必須キーの欠落、余分なトップレベルキー、不正な型・型タグを ValueError とする。既定値で補完せず、部分復元した世界も返さない。
+
+`run_with_replay` は最初の実行区間を記録し、世界と再生ログを返す。`resume_with_replay` は同じ世界で継続し、成功した区間をログ末尾に追記する。再生ログは `{"format":"cardinal-lang-replay","version":1,"segments":[…]}`。各区間は原文 source、witnesses・events・numbered_instances、backing を持つ。witnesses・events は素の登録では文字列配列、束縛つき登録では ID→束縛情報の辞書とし、backing の値は出所ID文字列または束縛つき辞書とする（§4.1）。配列入力は重複を除いてソートし、未指定時は空配列・空辞書とする。区間の順序は実行順を保持する。`serialize_replay_log` は世界と同じ JSON 正規化を使い、`deserialize_replay_log` は形式・区間の必須項目・型を検査し、不正または空の区間列を ValueError とする。
+
+`replay_world` は先頭区間を cardinal.run、残りを順に cardinal.resume で実行する。全区間で決定的な MockProvider を使う。外部 LLM プロバイダで生成した世界は再生の対象外とし、serialize_world で生成結果を保存する。
+
+### 4.13 条件分岐
+
+- 構文は §2 の `if 式 { 文列 }`。任意で `else { 文列 }` または `else if …` が続く。
+  `else if` は else 側に if 文を一つ置く形と同じ。トップレベル、tick、view、amend、分岐内に置ける。
+  setup は hold のみ、author は narrate／invent／著者手続きへの call のみを受け付ける。
+- 条件は bool 型でなければならない（`non-bool-condition:`）。リテラル（int／str／bool）、
+  `count(actor, material)`、`rng(式)`、`origin of`、`status of`、view 内の裸の借用名、let 変数を原子として使える。
+  rng の種にも同じ制約を再帰的に適用する。これらに通常の算術・比較・論理・単項演算子と括弧を使える。
+  主張 call は提案の内容を表し、世界の状態や検証結果を表さないため、条件では `condition-claim:` で拒否する。
+  裸の rule 参照も提案対象を指すため、条件では `condition-rule:` で拒否する。
+- 両分岐を同じ突入時点の在庫と提案集合から独立に型検査する。後続文の提案集合は両分岐の和集合、
+  在庫は資源ごとの最小値とする。else を省略した場合、else 側の結果は突入時点の状態とする。
+  分岐は外側の文脈と有効な借用を引き継ぐ。分岐内で新たに開いた借用はその view 本文内に閉じる。
+- 実行時には現在の世界と借用で条件を評価し、true なら then、false なら else だけを実行する。
+  bool 以外の評価結果は ProgramError とする。if のログには条件式の正規表記と選択した分岐を記録する。
+  選ばれなかった分岐からは提案登録、在庫の変更、ログ出力を含め、いかなる実行効果も生じない。
+- 条件式は現在の在庫・提案状態・出所・乱数の種から決まり、評価で世界を変更しない。
+  条件内の rng は種に対応する最初の値を返し、乱数列を進めたり draw を記録したりしない。
+  時刻、実行環境、グローバルな乱数状態には依存しない。
+- `status of <ident>`（§2）は提案の現在状態 `proposed`、`quarantined`、`promoted` のいずれかを str として返す。
+  条件以外の一般式でも使える。§4.11 の `origin of` は出所を読む式で、`status of` の参照先は提案に限る。
+  propose／invent で宣言されていない名前は `unknown-proposal:` となる。宣言を含む分岐が選ばれなかった場合など、
+  実行時に対象の提案が世界に存在しなければ ProgramError を送出する。
+
+### 4.14 変数束縛とスコープ
+
+`let name = expr` は初期化式を宣言時点で評価し、その int／bool／str／list[T] 値を不変の名前に束縛する。
+初期化式は新しい束縛が見える前に評価する。後で在庫が変わっても束縛値は変化しない。
+代入・複合代入は設けない。線形資源と提案状態は文で変更し、乱数列の状態は通常の `rng(seed)` の評価で進める（§4.10）。
+
+| 名前 | 可視範囲 |
+|---|---|
+| world／actor／rule 宣言 | プログラム全体。位置に依存しない。 |
+| 提案 ID・パッチ ID | 宣言以降のフロー。分岐の提案集合は合流時に和集合を取る。amend 本文で宣言した提案は本文外から参照できない。 |
+| view の借用名 | その view 本文。外側の同名の借用や let より優先する。 |
+| let 変数 | 宣言点からトップレベル・tick・view・if の各分岐・amend 本文の各ブロック末尾まで。 |
+
+内側のブロックは外側の let を参照でき、同名の let で隠すこともできる。退出すると外側の値に戻る。
+amend 本文は空の変数環境で開始し、外側の let を参照できない。setup と author では let を宣言できない。
+count の保持者名・素材名には文字列の let 変数を使える。forge の数量は引き続き数値リテラルに限る。
+
+型エラーには `line <N>: ` が付く。
+
+- `undefined-name: <name>` は部分式の未定義名を示す。提案対象全体の未宣言名は従来どおり `undeclared rule:` となる。
+- `scope-escape: <name>` は閉じたブロックの let を外から参照したことを示す。条件式にも適用する。
+- `repeated-binding: <name>` は同じブロックでの再 let、または宣言済み rule・有効な借用・登録済み提案 ID と let の衝突を示す。
+
+let 文は行と原文をログに残す。束縛環境はプログラム局所で保存対象外とし、再生時に初期化式から再計算する。
+
+### 4.15 手続き抽象
+
+`proc` は文列に名前を付けるトップレベル宣言で、前方参照できる。`call` は戻り値を持たない文である。引数の型は int／bool／str／list[T] とする。by の actor は宣言に従うリテラル識別子で、引数では置換しない。手続き名は他の手続き名・rule 名と重複できない。分類時に呼び出しグラフを調べ、未使用でも自己再帰と相互再帰を拒否する。ループはなく、全域性を保つ。
+
+narrate／invent やその推移的な呼び出しには定義時に `author` 宣言が要る。著者手続きの本文は narrate／invent／著者手続きへの call に限る。呼び出せるのは author ブロック・著者手続きからのみで、そこから実行時手続きは呼べない。invent の提案にも通常の証拠ゲートを適用する。
+
+構文と分類（循環、効果、著者本文の種別）は未使用の定義にも適用する。引数・式・在庫・提案の検査は call の位置で本文を展開して行う。実行時手続き内の world／actor／rule／setup／amend／proc は展開の先頭で拒否する。amend 内の call はパッチの検証時に検査する。提案 ID・パッチ ID は世界全体で一意で、ID を登録する手続きは一世界につき一度だけ実体化できる。
+
+引数式は呼び出し側で左から順に評価する。本文の字句スコープには引数と本文の let、プログラムの宣言が見える。呼び出し側の let・借用名は引き継がない。引数同士、引数と rule、引数と同一スコープの let の同名束縛は拒否する。view 内では forge を推移的に含む手続きを呼べない。
+
+呼び出すたびに新しい束縛で本文を実行する。call 自体を本文の前に記録し、著者 call のログには provider を付ける。本文のログ順序・在庫などの世界遷移・rng 列はその場に展開した実行と等価である。定義はプログラム局所で World の永続化形式に加えない。resume 断片から呼ぶ手続きはその断片で定義する。
+
+### 4.16 診断形式
+
+コードは失敗の種類を表す。互換性のため `str(error)` の従来形式を維持し、コードの文字列照合にはこの形式を使う。
+amend の隔離理由（`patch.reasons`）にも従来の文字列を格納する。
+
+行・列は 1 始まりで、列は行頭から文字単位で数える。スパンは開始位置
+(`line`, `column`) から終了位置 (`end_line`, `end_column`) の直前までとする。
+`start` と `end` は同じ区間のソース先頭からの文字オフセット（0 始まり）である。
+字句・構文エラーはトークン、型・実行エラーは文、検証エラーは対象文（amend はヘッダ）を指す。
+提案の宣言行は `Proposal.line` に保持する。
+
+`error.diagnostic(source=None)` と `format_diagnostic(error, source)` は次の形式で表示する。
+
+```text
+line {line}, column {column} (span {line}:{column}-{end_line}:{end_column}): {str(error)}
+{excerpt}
+{列の直前までの空白}{スパンを示す ^}
+```
+
+`excerpt` は開始行の全文で、未設定なら渡されたソースから補う。キャレットは開始列から
+その行にある該当部分を覆い、空のスパンにも一つ表示する。位置がなければ従来の文字列を返す。
+§4.12 の永続化形式は `VerifyError` の行・列、終了行・列、開始・終了オフセット、excerpt の全フィールドを保存・復元する。
+
+### 4.17 モジュールと名前空間
+
+ホストは `run`／`resume`／`typecheck` の `modules` 引数に、モジュール名からソース文字列への辞書を渡す。
+解決と可視性の検査は著者時間に行い、ファイルシステムにはアクセスしない。
+モジュールソースの先頭に任意で `module 名前` を置ける。名前は辞書キーと一致させる。
+`module` と `import` はトップレベル専用である。
+
+`world`／`actor`／`rule`／`proc` は定義元に対して可視で、既定では外部に非公開（private）である。
+`export` 前置で公開し、`import 名前` は直接の依存先の公開名をすべて、`import 名前 (a, b)` は列挙した公開名だけを可視にする。
+複数回の選択的 import は和集合になり、依存先が import した名前は自動では可視にならない。
+宣言名はプログラム全体で一意であり、メイン自身の宣言はメイン内で可視である。
+proc の本文は定義元の可視性に従い、呼び出しの引数は呼び出し元で検査する。
+著者 proc にも同じ可視性と従来の author 効果規則を適用する。
+宣言以外への `export` は構文エラーとなる。
+
+モジュールにはトップレベルの `module`／`import`、宣言、最大一つの `setup` を置ける。
+`setup` は `hold` のみを含み、`module` と宣言的な取り込みである `import` を除いた文列の先頭に置く。
+メインでも `import` を除いた文列で `setup` の先頭判定を行う。
+取り込んだモジュールの `setup` は、依存先を先にして出現順に一度ずつ、メインの実行前に実行する。
+ダイヤモンド型の依存関係でも同一モジュールの宣言の取り込みと `setup` の実行は一度だけである。
+`resume` では渡された断片の import を解決し、同じ規則で既存世界に適用する。
+
+モジュール解決と可視性のエラーは `TypeError` である。
+
+| コード | 条件 |
+|---|---|
+| `unknown-module:` | import 先が辞書にない |
+| `module-name-mismatch:` | 宣言名と辞書キーが一致しない |
+| `module-statement:` | モジュールのトップレベルに許されない文、または不正な位置の `module` 宣言 |
+| `circular-import:` | 自己 import を含む循環依存。検出時の import 先を示す |
+| `private-name:` | 不可視の rule／actor／proc の参照、または選択的 import で非公開の名前を指定 |
+
+すべてのモジュールエラーは `line <N>:` の行接頭辞を持つ。
+`circular-import:` は検出した import 文の位置を構造化診断に保持する。
+
+import は、依存順の setup と宣言を取り込んだ単一ファイルへの展開と等価である。
+同一性は `facts`、`proposals` の状態・値・証拠、`inventory`、`errors` で確認する。
+`world.log` の行番号は各ソースに相対的なので比較から除く。
+再生ログはモジュールソースを含まないため、再生時にはホストが同じ `modules` を再び渡す。
+
+モジュールは著者時間の分離単位であり、実行時の amend の層（§6）とは独立している。
+
+| 層 | モジュールに置く定義の例 |
+|---|---|
+| L1 世界法 | rule／actor／閾値を担う手続きの法モジュール |
+| L2 振る舞い | NPC やクエストの proc |
+| L3 表層 | narrate の種文などを担う著者手続き |
+
+モジュールに分けた定義への amend にも、従来どおり対象の層の改正手続きを適用する。
+
+### 4.18 実行制限と資源会計
+
+`run`・`resume`・`typecheck` のキーワード引数 `limits=None` はホスト上限を指定する。
+辞書で省略したキーには既定値（steps=100000、author=1000、evidence=100000）を使う。
+プログラムはメインのトップレベルに一度だけ、例えば `limits { steps: 50, author: 2 }` と宣言できる。
+キーは任意の部分集合で、空の宣言も有効。型検査時に各キーのホスト上限と宣言値の小さい方を採用する。
+未知キー・正の整数リテラル以外の値は `invalid-limit:`、複数宣言は `repeated-limits:` で拒否する。
+
+| カウンタ | 加算する量 |
+|---|---|
+| steps | 実行器が処理する文につき1。呼び出した proc、tick、view、選択された if 分岐、author の子文も含む。limits 宣言は0、setup は hold の個数にかかわらず1。 |
+| author | narrate／invent のプロバイダを呼ぶ直前に1。生成の失敗も計上する。 |
+| evidence | promote／revive／amend ヘッダで verify に渡した証拠の件数。検証に失敗しても全件を計上する。 |
+
+加算後に上限を超えると、対象文の位置を伴う `LimitError`（`limit-exceeded: <counter> exceeded <limit>`）で
+run／resume は中断する。author 超過時はプロバイダ呼び出し前に中断する。
+amend 本体の試行は世界のコピー上で行い、超過したパッチを同じ理由で隔離する。
+実世界には amend 文とヘッダ検証の会計が残る。試行に成功した本体は、同じ開始会計・同じ文列で実行するため、
+実世界での消費量は試行の予測と一致する。
+
+`World.usage` は3カウンタを0から保持し、resume は復元済みの世界でも累積する。
+rollback は本体適用直前の会計を復元する。保存・復元では usage と world_hash が一致する。
+再生ログは明示したホスト上限を区間ごとに保持し、同じ文列の再実行で usage を再現する。
+
+### 4.19 バージョニングと互換性方針
+
+言語版は SPEC と同じ major.minor の2成分とする。後方互換な追加は minor を、非互換な意味論変更は major を進める。patch 成分は設けず、文面だけの訂正では版を変えない。v1.7 で版宣言と互換性検査を追加した。ホストは `cardinal.LANGUAGE_VERSION` と `cardinal.language_version()` で現行版を取得できる。
+
+`version 5.0` のように非負の整数2個をピリオドで区切る。宣言は任意で、主プログラムの先頭（module・import を含むすべての文より前）に1回だけ置ける。モジュール内・ブロック内には置けない。宣言は実行せず、steps に数えない。
+
+| プログラムの宣言 | 型検査の結果 |
+|---|---|
+| 無宣言 | 現行版として受理 |
+| major が異なる | `incompatible-version:` で拒否 |
+| 同じ major、宣言 minor ≦ 現行 minor | 受理 |
+| 同じ major、宣言 minor ＞ 現行 minor | `incompatible-version:` で拒否 |
+
+保存・再生文書の `"version": 1` はそれぞれの形式版で、言語版から独立している。世界は実行結果であり、言語版はプログラム側で管理するため、保存文書には埋め込まない。
+
+言語の非互換変更には amend を準用しない。amend の対象は世界の法であり、その法を記述する言語の意味論は手続きの外にある。また、証拠・回帰・隔離のゲートは共通の意味論を前提とするため、意味論自体の変更を検証できない。
+
+非互換変更では SPEC の major を進め、変更点と移行手順を SPEC の版履歴に記録する。明記した移行例外を除き、新ランタイムは旧 major を宣言したプログラムを実行前に `incompatible-version:` で明示的に拒否する。著者（人間・AI）が変更点に従いプログラムと版宣言を移行し、回帰一式で検証する。本歩では自動変換を提供しない。後方互換な minor 追加は通常どおり brief・実装・回帰の順で進める。複数版のランタイムとホストによる版選択は将来課題とする。
+
+版履歴：v7.0 は §2.1 の識別子の字句規則を変更した。旧版で有効な `let ore-1 = 3` のトークン列が変わり、宣言が拒否されるため major を進めた。移行時は宣言と参照をともに `ore_1` 等へ改名し、版宣言を `version 7.0` に更新する。v7.0 に移行例外はない。
+
+### 4.20 型健全性の検証基盤
+
+`test_soundness.py` は次の性質を検証する。
+
+- well 群では型検査が成功し、`run()` はいかなる例外も送出しない。生成時に除数と閾値を正に保ち、実行時に正当に発生する `ProgramError` を除く。`world.errors` に記録される `VerifyError` は世界の出来事として扱う。
+- ill 群では、構成上含まれる型エラーを著者時間の `cardinal.typecheck` が `cardinal.TypeError` と期待する診断コードで拒否する。受理、別の例外、診断コードの不一致はいずれも反例とする。
+- 同じシードで生成したソース列は一致する。well 群の各プログラムを2回実行すると `facts`、`proposals`、`inventory`、`errors` が一致する。
+
+標準ライブラリの `random.Random` を固定シード 10 で初期化し、文法に沿ったテンプレートのパラメータを選ぶ。実行には固定の証人 `("milla",)`、イベント `("event42",)` と決定的な `MockProvider` を使う。
+
+| カテゴリ | well | ill |
+|---|---:|---:|
+| expressions | 40 | 20 |
+| let | 40 | 20 |
+| conditionals | 40 | 20 |
+| view | 40 | 20 |
+| procedures | 40 | 20 |
+| lifecycle | 40 | 20 |
+| author | 40 | 20 |
+| tick | 40 | 20 |
+| collections | 40 | 20 |
+| 合計 | 360 | 180 |
+
+反例が見つかった場合は、反例の性質を保つ文の除去を繰り返して最小化する。シード、カテゴリ、元のソース全文と最小化したソースをテスト出力に残し、実反例はテスト記録に残す。真の意味論上の穴は、反例を記録したうえで意味論を修正し、回帰テストに加える。
+
+v1.8 の実走では生成した480件が合格し、実反例は0件だった。合成した述語を使うテストで、ブロック内を含む不要な文の除去を確認した。
+
+### 4.21 ツール基盤（REPL・フォーマッタ）
+
+`formatter.format_source(source)` はパーサーで構文を検証し、字句解析のトークンを
+元の行ごとに再構成する。正準化するのは行内の間隔と字下げであり、すべてのソーストークンの
+行番号を保存する。1行ブロックは1行のままとし、複数行のブロックも元の行構成を保つ。
+`//` コメントは取り除き、空白行やコメントだけの行は空行として残す。
+字下げは行頭時点の波括弧の深さにつきスペース4つとし、`}` で始まる行は深さを1つ下げてから
+字下げする。
+
+トークン間は原則として空白1つとし、コンマの前、開き丸括弧の後、閉じ丸括弧の前、
+呼び出し名と開き丸括弧の間、`#` の後には空白を入れない。二項演算子の前後には空白を1つ入れ、
+単項の負号は同じ行の直後のトークンに続けて書く。識別子内のハイフンと文字列リテラル
+（改行やエスケープを含む）は原文のままとする。整形は冪等であり、トークン列と文構造、
+行番号を保存する。整形前後で受理と判定は一致し、`origin of` が返す宣言行番号や
+診断に含まれる行番号も一致する。構文エラーでは `ProgramError` をそのまま送出する。
+
+`repl.ReplSession` は受理した断片を蓄積し、空白以外を含む `feed` のたびに、
+蓄積した全断片と新しい断片を改行で連結して `run` で再実行する。
+成功した場合にだけ新しい断片を蓄積に加え、`world` を実行結果に更新する。
+例外はそのまま呼び出し側へ伝播し、蓄積と `world` は失敗前の状態を保つ。
+文脈引数は `run` / `resume` と同じであり、1回の `feed` に複数文を渡せる。
+開始前の `world` は `None` とする。空文字列や空白だけの入力は現在の世界を返し、
+世界がまだなければ `run("")` で作る。
+
+再生結果を同じソースの一括実行と一致させるため、プロバイダーには決定性が必要となる
+（既定の `MockProvider` は決定的）。空白以外を含む入力ごとに全履歴を再実行するため、
+同程度の断片では1回の再実行費用は蓄積長に比例する。
+`split_statements(source)` はパーサーの文の範囲で原文をトップレベル文ごとに切り分ける。
+対話ループは標準入力から文を受け取り、EOF または `:quit` で終了する。
+対話ループは既定のプロバイダーを使用し、LLM を呼び出さない。
+
+どちらのツールも Cardinal の構文と意味論を変更しない。
+
+### 4.22 経済の保存則（S2、v2.0 で新設）
+
+- レシピ宣言：`recipe <name> consumes <list> produces <list>` は宣言部（トップレベル／モジュール）でのみ定義できる。`forge` は宣言済みレシピの名前参照 `forge <name> by <actor>` でのみ書け、従来のインライン形式は TypeError `inline-forge:`、未宣言名は `unknown-recipe:` で拒否する。産出量は宣言された変換比に拘束される。消費側の静的在庫検査は従来どおり `unbacked-forge:`。
+- 価値保存：`worth <material> = <正整数>` を宣言した素材を含むレシピでは、レシピ内の全素材に worth 宣言が必要で（欠けは `conservation-violation:`）、産出側の worth 合計（worth×個数の和）が消費側の worth 合計を超えてはならない（超過は `conservation-violation:`）。worth 未宣言の素材だけのレシピはレシピ拘束のみを受ける段階制とする。
+- 譲渡と破棄：`transfer <material> [x<n>] from <actor> to <actor>` は総量不変の移動で、送信元＝受信先は `invalid-transfer:`、在庫不足は `unbacked-transfer:`。`discard <material> [x<n>] by <actor>` は所持分を消す唯一の構文で、在庫不足は `unbacked-discard:`。破棄はログに `discarded` 記録として残り、provenance にも「破棄された」出来事として残る。どちらも view 内では `borrow-violation:`。
+- 源泉と draw：`source <material> budget <正整数>` を宣言した素材だけが、`draw <material> [x<n>] from source by <actor>` で実行時に新規生成できる唯一の経路である。未宣言素材の draw は `undeclared-source:`。消費した予算は World.sources（budget／drawn）へ記録され、永続化・スナップショット・再生の対象になる。予算超過は loud な ProgramError `source-budget-exceeded:` とする（静的には累積を確定できないため実行時判定を正とする）。
+- amend 内 hold の廃止：amend 本文の setup／hold は `hold-in-amend:` で隔離される。amend でレシピ・worth・source を新設／変更できるのは L1 の法改正として証拠ゲートを通した場合のみで、他層では `declaration-in-amend:` で隔離される。
+- 不変条件：源泉予算と初期 hold を除き、素材総量は宣言済み変換以外で増えない。worth 宣言素材では worth 総和が初期総和＋源泉くみ上げ分を超えない。amend 経由でも崩れない。これらは test_economy.py のプロパティテストで固定する。
+- 版の扱い：本節は意味論の非互換変更（インライン forge の廃止）を含むため、§4.19 の手続きにより SPEC を v2.0（major）へ進めた。版履歴：v2.0＝S2 経済の保存則（本節）。旧版プログラム（`version 1.x` 宣言）は major 不一致として `incompatible-version:` で拒否され、移行は著者がレシピ宣言を追記して行う。
+
+### 4.23 証拠の束縛と脅威モデル（S1、v3.0 で新設）
+
+- 保証条件：言語が保証するのは「登録簿が固定された後の世界では、閾値件数以上の、相異なり、
+  自己でなく（material を除く）、対象へ束縛された証拠なしに昇格は起きない」ことである。
+  対象への束縛は §4.1 の `about`（対象ID）と任意の `expression`（正規表記の完全一致）の組で判定する。
+  同一の登録は、その `about` に明示されない対象の昇格には一切使えない。
+- 保証の外：登録簿の内容の真実性（その証人が本当にその主張を裏付けるか）は言語の保証の外であり、
+  登録するホストの責任である。ホストが意図して複数対象へ束縛した登録は、ホストの表明として扱う。
+- 登録簿の不変性：プログラム本文からは登録簿を追加・変更できない。witnesses／events／backing／
+  numbered_instances を操作する文は言語に存在しない。実行はホストが渡した登録簿オブジェクトを
+  変更しない（test_evidence_binding.py で固定）。
+- actor の認証：`by <actor>` の actor 名は著者の自己申告であり、言語は認証しない。actor の認証と、
+  AI生成世界から証人を供給しない運用はホスト境界の責務である。
+- 「GMにも例外なし」の範囲：この主張は、登録簿が固定された後の言語内手続きについて成り立つ。
+  登録簿の管理者には例外があり得ることを隠さない。
+- 版の扱い：本節と §4.1 の束縛意味論は意味論の非互換変更（素の登録が昇格に使えなくなる）を含むため、
+  §4.19 の手続きにより SPEC を v3.0（major）へ進めた。版履歴：v3.0＝S1 証拠の対象束縛と
+  自己証拠の排除（本節・§4.1）。旧版プログラム（`version 2.x` 宣言）は major 不一致として
+  `incompatible-version:` で拒否される。移行はホストが登録を束縛つき形式へ書き換えて行い、
+  プログラム本文の変更は不要である。
+
+### 4.24 Fact のライフサイクル（撤回と矛盾）
+
+主プログラムまたはモジュールのトップレベルで `opposes <expr>, <expr>` を宣言できる。両式の正規表記で照合し、順序は問わない。同一式との対立は `invalid-opposition:`、逆順を含む重複は `repeated-declaration:` の TypeError とする。promote／revive の証拠検証後、対立する式が現存する Fact なら `contradiction:` を記録し、昇格対象を隔離する。先行 Fact は保持する。未宣言の対立を推論しない。
+
+`retract <pid> when evidence [>= <n>] with <evidence...>` は promoted のみを対象とする。閾値（省略時は gate 値）、束縛、自己証拠排除、本人の在庫は §4.1 に従う。失敗は log と errors に残り、Fact は維持される。成功時は facts から除き、状態を retracted とし、log と fact_provenance に記録する。provenance の retractions は撤回ごとの行番号、証拠ID列、直前の昇格証拠を保持する。撤回後の revive に過去の昇格・撤回で使用済みの証拠を含めると `duplicate-evidence:` で隔離される。
+
+対立宣言はプログラムに属する。resume は継続プログラムが宣言・インポートした対だけを検査する。保存と再生は retracted とその履歴を保持する。amend 内の retract は試行世界で検証し、パッチ昇格時に実世界へ反映する。L0 の保護は従来どおりで、rollback_patch は適用前スナップショットを復元するため、撤回した Fact が復活し得る。
+
+版履歴：v4.0 は状態遷移と昇格検証を改訂した。§4.19 により version 3.x は拒否する。明示版を持つプログラムは移行時に version 4.0 へ更新する。既存の無宣言シナリオはそのまま実行できる。
+
+### 閾値の宣言と改正（v5.0）
+
+主プログラムと読み込むモジュールの宣言部を通じて、世界に一つだけ `gate threshold <正整数リテラル>` を置ける。無宣言時は2。promote・revive・retract の閾値省略時は gate 値を使い、指定時は式の評価値と gate 値の大きい方を使う。番号付き個体にはさらに下限5を適用する。明示された gate と呼び出し側の正整数リテラルを静的に比較でき、後者が小さい場合は TypeError `threshold-below-gate:`。動的な閾値では log と検証失敗の detail に実効閾値を記録する。
+
+gate の変更は L1 改正で行う。適用前の gate で証拠を検証し、昇格時に新しい値を反映する。保存・継続・巻き戻しは gate 値を引き継ぐ。
+
+版履歴：v5.0 は §4.19 に従う非互換改訂。版宣言は省略または `version 5.0` を受理し、4.x を含む他 major と 5.1 以降の minor を拒否する。移行時は証拠数を見直すか、単独証拠で足りる世界では gate 1 を明示し、状態変更を行う L3 パッチを L2 以上へ変更する。
+
+### 4.25 tick／イベントと制限付き反復
+
+世界は単一の書き手が文順に更新する。論理時刻 `World.tick_count` は初期値 0。tick 本文が完了するたびに 1 を加え、ログに `line`・`statement="tick"`・`tick_count` を記録してから配送する。入れ子では内側が先に完了する。トップレベルの通常文では時刻は進まない。
+
+`repeat N { B }` は進入時に N を一度だけ評価し、世界の状態を共有して B を N 回実行する。回数式には §4.13 の条件式と同じ原子と演算を使い、rng は純粋評価する。int 以外または負の整数リテラルは TypeError、実行時に得た負値は ProgramError（いずれも `repeat-count:`）。0 回でも本文を型検査する。各反復の let 環境は進入時の環境から開始し、外側の view の借用制限を引き継ぐ。トップレベル、tick、view、分岐、実行時 proc、amend、ハンドラで使える。`tick N { B }` は `repeat N { tick { B } }` の糖衣である。
+
+反復は展開された文だけに steps を課金する。通常の tick は本文のほかに 1 step を消費する。回数形の事前展開は行わない。上限超過は §4.18 の LimitError で、amend の試行中なら理由とともに隔離する。while と proc 再帰は引き続き認めない。
+
+`emit name` は 1 step で発生をログに記録し、配送待ちの列に加える。setup、宣言部、author 内では使えず、author 内の診断は `runtime-effect-in-author: emit` とする。`on name { B }` は主プログラムのトップレベル宣言で、同名の二重登録は `repeated-handler:`。本文は tick と同じ実行時文脈で、宣言、setup、amend、author 効果を禁止する。宣言自体は steps を消費しない。
+
+配送点は tick 完了時とトップレベル終了時。各ラウンドは開始時に待っていたイベントを FIFO 順に一度ずつ処理する。ハンドラの emit は次のラウンドに追加し、ハンドラ内の tick でも再入しない。列が空になるまで続ける。ハンドラ本文には通常の steps を課金し、VerifyError は通常の検証・隔離経路で記録して配送を続ける。未登録イベントは発生ログだけを残す。内部イベントは §4.23 のホスト証拠登録簿に追加しない。log_ref の証拠にはホストからの明示的な対象束縛が必要である。emit と on の `line<N>`（N は十進数字列）は予約名として TypeError にする。
+
+版履歴：v6.0 候補（T1）は tick 完了を観測可能にする。版宣言は省略、5.0、6.0 を受理する。移行時は tick ログを読む側で完了エントリを扱い、版宣言を 6.0 に更新できる。保存形式は独立の version 1 を維持し、旧世界・旧スナップショットに序数がない場合は 0 から開始する。resume は序数を累積し、再生は各セグメントの実行で復元する。
+
+### 4.26 複合型・コレクション（リスト）
+
+`[expr, ...]` は要素を左から順に評価する。同じスカラ型 T からなる列の型は list[T] であり、混在・入れ子は `type-mismatch:`、末尾カンマは構文エラーとなる。空列 `[]` の型は list[never]。連結（+）と要素順を含む等価比較（==、!=）では空列の要素型を相手に合わせる。それ以外の要素型の不一致や順序比較は拒否する。連結は新しい値を返す。
+
+`len(xs)` は要素数（int）を返す。文字列リテラル1個を直接渡す `len("abc")` は従来の汎用 call として正規表記の文字列を返す。`xs[i]` は最優先の後置演算で、int の添字は 0 以上かつ要素数未満とする。リストリテラルに対する整数リテラル（負号を含む）の範囲外は著者時間の TypeError、動的な範囲外は実行時の ProgramError で、診断は共に `list-index:`。条件式でも各部分式に §4.10 の純粋評価を適用する。
+
+let・propose・invent はリスト値を扱い、proc の引数は要素型まで照合する。リテラルの正規表記は `[1, 2]` の形で文字列要素は JSON 表記となる。要素の更新はできない。借用名は評価時の個数を保存する。素材名は文字列であり、在庫・証拠は従来の文と登録簿で扱う。resource_list と proof_list の文法は独立している。
+
+保存形式 version 1 の提案値に `{"type":"list","elem":"int","value":[{"type":"int","value":1}]}` を追加する。空列は elem が never となる。スナップショットにも同じ形式を使い、再生は元のソースを評価する。§4.19 に基づき後方互換な追加として v6.1 候補とする。
+
+## 5. 次の歩
+
+N1〜N11、S2、S1 に続き、v4.0 で S4「Fact の撤回・矛盾検出」が完了した。公開準備 A1 の版表記は公開実行時に同期する。v5.0 で S3 の gate 宣言と amend の必要層検査を追加した。
+
+## 6. 層構造と amend（ライブパッチ）
+
+| 層 | 対象 | 改正の条件 |
+|---|---|---|
+| L0 核 | 検証ゲート、帳簿と資源保存、決定性、隔離機構 | 言語の内側からは改正できない。 |
+| L1 世界法 | ルール・予算・閾値 | 最も重い手続き：証拠ゲート（下記）＋試行実行＋効果確認＋候補世界回帰の全合格。 |
+| L2 振る舞い | NPC・クエスト・イベントのロジック | ライブパッチの主な対象。試行実行＋効果確認＋候補世界回帰の合格で昇格し、失敗時は隔離する。 |
+| L3 表層 | テキスト・表示用パラメータ | 最も軽い手続き：試行実行＋効果確認のみ（回帰は行わない）。 |
+
+| 必要層 | 本文の静的効果 |
+|---|---|
+| L1 | recipe、worth、source、gate、opposes、world、actor、rule、proc などの宣言 |
+| L2 | forge、draw、transfer、discard、promote、revive、retract、enact、quarantine、propose、invent などの状態変更。式が乱数列を進める場合も含む |
+| L3 | log、状態を変えない let、内側がすべて L3 のブロック |
+
+検証時には if の両分岐、view・tick の内側、call 先の手続きをたどり、最も重い必要層を採る。申告が軽い場合は本文を試行する前に VerifyError で隔離し、必要層と原因を記録する。宣言の不足は `declaration-in-amend:`、実行文の不足は `insufficient-layer:` とする。重い層の申告は許可し、証拠ゲートとライブ回帰は申告層に従う。
+
+上位層は下位層の保証を書き換えられない。下位層の不変条件に触れるパッチは隔離する。
+試行実行（原子性）と効果確認は全層共通の保証であり、層の軽重は証拠ゲートと回帰の要否でのみ分化する。
+巻き戻しのために変更履歴を保持する。各 amend のログ（patch_log）にはパッチ ID、対象層、著者（actor）、
+発案元（origin は user または ai）、昇格・隔離の結果に加え、その理由（reasons）を必ず記録する。
+
+amend の生成規則と配置は §2 に従う。本文先頭には setup ブロック（hold 宣言）を置ける（§4.5）。
+構文上は `layer L0` も書けるが、検証時に必ず
+`layer-violation:` で隔離され、本文は一度も実行されず、証拠ゲートも型検査も行われない。
+
+### 6.1 証拠ゲート（L1 必須、他層は宣言時に検証）
+
+- amend ヘッダの `with` 句は証拠（§4.1 の proof_list）を宣言する。L1 では必須であり、
+  欠落した場合は `missing-evidence:` の VerifyError で隔離される（型エラーではない。証拠の成否は
+  世界の状態に依存する検証事項であり、§4.3 の区分どおり隔離で処理する）。
+- 宣言された証拠は層を問わず必ず検証される（黙って捨てない）。閾値は L1 が改正前の `max(2, gate)` 件、L2／L3 は1件（宣言した証拠全件の実在と相異性）。
+  material 証拠はパッチの著者（actor）に束縛される（§4.6 の F7 決定と同一）。
+- 検証に成功した証拠の出所 ID は Patch.evidence_ids に保持される。ゲートは本文の試行実行より先に評価される。
+
+### 6.2 昇格手続き（インタプリタ内）と効果確認
+
+amend はまず提案に相当する値 Patch を作る。インタプリタは（L0 を除き）証拠ゲートを通した後、
+現在の世界の複製で本文を試行し、型エラー・文の実行エラー・新たな検証エラーがあれば、
+その理由を記録して隔離する。試行に成功した場合のみ本文を実世界へ実行して昇格とし、
+昇格の直前に適用前世界のスナップショット（在庫・提案・事実・エラー・ログ・事実と資源の出所）を保持する（6.4 の巻き戻し用）。
+
+ライブ適用（`apply_live_patch`）は候補世界に対して効果確認を行う：パッチ本文から導かれる
+期待（setup の hold と forge の正味の在庫差分、propose した提案の存在、promote／revive した事実の存在、
+quarantine した提案の状態）が適用後世界に一致しなければ `effect-mismatch:` として隔離する。
+どの段階で失敗しても、本文の変更は元の世界に残らない。ライブ段階で隔離された試行は、
+元の世界のコピーの patch_log へ理由つきで追記される（試行そのものを黙って捨てない）。
+
+### 6.3 候補世界回帰（L1／L2 のみ）
+
+回帰は参照シナリオを独立に再実行することではない。参照シナリオ群（pip／goron／quest／stray／stray_pending）を
+候補世界への継続（`resume`：既存世界の状態を種にした型検査＋実行）として複製世界で実行し、
+シナリオの期待が差分として成立すること（例：goron シナリオは mithril-blade が +1、mithril-ore が ±0、
+pip シナリオは c1 が missing-evidence で隔離される）を確認する。継続実行が例外で失敗するか
+期待が崩れた場合、そのパッチは `regression-failure` で隔離される。L3 では回帰を行わない（6. 表参照）。
+
+### 6.4 巻き戻し（rollback）
+
+昇格済みパッチは `rollback_patch(world, patch_id)` で巻き戻せる。巻き戻しは昇格時に保持した
+スナップショットから在庫・提案・事実・エラー・世界ログ・事実と資源の出所を適用前の状態へ復元した新しい世界を返す
+（入力世界は変更しない）。規律は後入れ先出し（LIFO）：最後に昇格したパッチ以外は巻き戻せず、
+順序違反・未昇格・未知のパッチは ProgramError で loud に失敗する。
+patch_log は巻き戻しの対象外で、昇格・隔離・巻き戻し（status = rolled-back）の全記録が履歴として残る。

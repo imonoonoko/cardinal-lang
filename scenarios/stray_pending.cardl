@@ -1,0 +1,3 @@
+propose entity("wisp") by system as y1
+quarantine y1 because "foreign-entity: no provenance in this world"
+revive y1 when evidence >= 2 with witness(ren)

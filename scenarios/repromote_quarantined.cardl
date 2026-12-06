@@ -1,0 +1,4 @@
+propose claim("ore exists") by pip as c1
+promote c1 when evidence >= 2 with backing(c1), witness(zoe)
+promote c1 when evidence >= 2 with witness(sam), witness(zoe)
+log "continued"

@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+world_state*
+proposals-*.jsonl
+*.bak
+*.lock

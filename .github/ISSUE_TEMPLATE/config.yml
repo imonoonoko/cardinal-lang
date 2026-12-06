@@ -1,0 +1,7 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Design discussion
+    url: https://github.com/imonoonoko/cardinal-lang/discussions
+    about: Open-ended questions about the philosophy, the SPEC, and design direction — please use Discussions instead of an issue.
+  # Note: no personal contact addresses are listed for this project.
+  # Conduct reports use GitHub's private reporting for the repository.

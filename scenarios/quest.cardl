@@ -1,0 +1,2 @@
+propose quest("deliver wheat") by tom as q1
+promote q1 when evidence >= 2 with witness(milla), log_ref(#event42)

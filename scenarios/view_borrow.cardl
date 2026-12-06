@@ -1,0 +1,5 @@
+setup { hold goron mithril-ore x3 }
+view goron mithril-ore as ore in {
+  propose (ore * 10 + 1) by goron as c1
+  propose origin of ore by goron as c2
+}

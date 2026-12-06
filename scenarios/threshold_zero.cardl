@@ -1,0 +1,2 @@
+propose claim("ore exists") by pip as c1
+promote c1 when evidence >= 0 with witness(sam)

@@ -1,0 +1,3 @@
+propose rng(7) by pip as r1
+propose rng(7) by pip as r2
+propose rng(8) by pip as r3

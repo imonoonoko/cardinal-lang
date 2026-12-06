@@ -1,0 +1,5 @@
+module village_law
+setup { hold tom wheat x2 }
+export actor tom
+export rule delivery "village delivery law"
+rule internal "village records"

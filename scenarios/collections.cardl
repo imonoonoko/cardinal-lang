@@ -1,0 +1,11 @@
+version 7.0
+proc report(xs: list[int]) {
+    if len(xs) == 3 and xs[1] == 4 and xs != [] {
+        propose xs by tom as numbers
+    }
+}
+let first = [1, 2 + 2]
+let all = first + [9]
+if all == [1, 4, 9] {
+    call report(all)
+}
