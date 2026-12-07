@@ -12,8 +12,9 @@ SPEC = Path(__file__).parent / "docs" / "SPEC.md"
 if not SPEC.exists():
     SPEC = Path(__file__).with_name("SPEC.md")
 EXAMPLES = '''
-version 7.0
+version 8.0
 limits { steps: 10 }
+requires events
 module fixture
 import lib(item)
 export rule exported "value"
@@ -24,6 +25,7 @@ recipe trade consumes ore x2, tin produces bar
 worth ore = 01
 source ore budget 01
 gate threshold 01
+func double(value: int): int = value * 2
 proc work(items: list[int], yes: bool, label: str) {}
 setup { hold sam ore x 3 }
 hold sam ore x3
@@ -92,7 +94,7 @@ def placement(source, context):
 
 def parser_keywords():
     """Read match operands, including operator tuples and named alternatives."""
-    words = set()
+    words = set(c._INTRINSICS)
     tree = ast.parse(inspect.getsource(c.Parser))
     for node in ast.walk(tree):
         operands = []
@@ -150,7 +152,7 @@ class Grammar(unittest.TestCase):
                           ('rng(3)', 'rng'), ('count(sam,ore)', 'count'), ('[1][0][-1]', 'index')]:
             with self.subTest(expr=expr):
                 self.assertEqual(c.Parser('let v = ' + expr).parse()[0].args[1][0], tag)
-        c.typecheck('version 07.00 log "two\nlines" // comment\n tick {}')
+        c.typecheck('version 08.00 log "two\nlines" // comment\n tick {}')
         repeat, = c.typecheck('tick 2 {}')
         self.assertEqual((repeat.kind, repeat.args[1][0].kind), ('repeat', 'tick'))
         c.typecheck('amend patch layer L0 by sam origin user {}')
@@ -166,7 +168,7 @@ class Grammar(unittest.TestCase):
                 stmt, = stmt.args[1]
             self.assertEqual(stmt.kind, 'rule' if head == 'export' else head)
             kinds.add(stmt.kind)
-        self.assertEqual(len(kinds), 38)
+        self.assertEqual(len(kinds), 40)
 
     def test_event_evidence(self):
         claim = 'gate threshold 1 propose claim("work") by sam as q '
@@ -184,7 +186,7 @@ class Grammar(unittest.TestCase):
             ('let v = 1.5', 'unknown statement'), ('actor a$b', 'unknown statement'),
             ("log 'one'", 'expected STRING'), ('actor 1abc', 'expected IDENT'),
             ('let v = [1,]', 'expected IDENT'), ('limits {x:1,}', 'expected IDENT'),
-            ('let v = f(1)', 'expected STRING'), ('let v = f("a","b")', 'expected'),
+            ('let v = f(1)', 'unknown-func:'), ('let v = f("a","b")', 'unknown-func:'),
             ('hold a b x0', 'invalid count: 0'), ('hold a b x03', 'invalid count: 03'),
             ('hold a b x 03', 'invalid count: 03'), ('discard ore x 3 by sam', 'expected by'),
             ('recipe r consumes ore x 3 produces tin', 'expected produces'),

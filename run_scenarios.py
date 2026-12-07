@@ -7,6 +7,12 @@ else:
     from cardinal import ProgramError, VerifyError, run
 
 
+SCENARIOS = ("lightness_costs", "aggregation", "collections", "datatypes", "derived_rules", "parallel_determinism", "pip", "goron", "quest", "stray", "stray_pending", "self_evidence", "unbacked_hold",
+             "repromote_quarantined", "material_actor", "threshold_zero",
+             "author_quest", "author_unbacked", "view_borrow", "rng_draws", "origin_chain", "branch_quest", "bindings", "procedures", "modules_split",
+             "opposed_claims", "retract_fact", "retract_insufficient")
+
+
 def check(name):
     scenarios = Path(__file__).parent / "scenarios"
     source = (scenarios / f"{name}.cardl").read_text()
@@ -23,6 +29,31 @@ def check(name):
                      events={"event42": {"about": ("q1",)}})
     if name in ("pip", "self_evidence", "author_unbacked"):
         setup = dict(witnesses={"zoe": {"about": ("c1",)}})
+    if name == "lightness_costs":
+        world = run(source)
+        return (world.usage == dict(steps=20, author=0, evidence=0)
+                and world.proposals["materials"].value == ["ore", "salt"]
+                and [entry["draw"] for entry in world.rng_log] == [1, 2]
+                and not world.errors)
+    if name == "parallel_determinism":
+        world = run(source)
+        return (world.tick_count == 2 and not world.errors
+                and world.proposals["doubled"].value == [2, 4, 6]
+                and world.proposals["reachable"].value is True
+                and world.proposals["draws"].value == [4456085495900499605, 2949826092126892291]
+                and [e["message"] for e in world.log if "message" in e] == ["first", "second", "later"])
+    if name == "derived_rules":
+        world = run(source)
+        return (world.proposals["before"].value == ["ore"] and
+                world.proposals["after"].value == ["metal"] and not world.facts)
+    if name == "datatypes":
+        claim = {"ctor": "Deliver", "fields": {"item": "wheat"}}
+        witnesses = {w: {"about": ["quest"], "claim": claim} for w in ("milla", "zoe")}
+        world = run(source, witnesses=witnesses)
+        return (world.facts == {"quest": "task"} and world.proposals["destination"].value == "mill"
+                and not world.errors)
+    if name == "aggregation":
+        setup = dict(witnesses={w: {"about": ("stock",)} for w in ("sam", "zoe")})
     if name == "procedures":
         setup = dict(witnesses={"milla": {"about": ("rumor",)}, "zoe": {"about": ("rumor", "blades")}})
     if name in ("stray", "stray_pending"):
@@ -64,6 +95,9 @@ def check(name):
         return (errors == ["below-threshold:"] and set(world.facts) == {"c1"}
                 and world.proposals["c1"].status == "promoted")
     world = run(source, **setup)
+    if name == "aggregation":
+        return (world.proposals["stock"].value == 2 and world.proposals["stock"].status == "promoted"
+                and world.facts == {"stock": "total"} and not world.errors)
     if name == "collections":
         return world.proposals["numbers"].value == [1, 4, 9] and not world.errors
     if name == "procedures":
@@ -139,10 +173,7 @@ def check(name):
 
 if __name__ == "__main__":
     failed = False
-    for scenario in ("collections", "pip", "goron", "quest", "stray", "stray_pending", "self_evidence", "unbacked_hold",
-                     "repromote_quarantined", "material_actor", "threshold_zero",
-                     "author_quest", "author_unbacked", "view_borrow", "rng_draws", "origin_chain", "branch_quest", "bindings", "procedures", "modules_split",
-                     "opposed_claims", "retract_fact", "retract_insufficient"):
+    for scenario in SCENARIOS:
         try:
             ok = check(scenario)
             print(f"{'PASS' if ok else 'FAIL'} {scenario}")

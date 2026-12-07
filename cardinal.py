@@ -1,16 +1,21 @@
 """Cardinal v0. Each run starts a fresh world and returns it on acceptance."""
+import hashlib
 import json
 import operator
 import re
 from collections import ChainMap, Counter
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from itertools import islice, repeat
+from types import MappingProxyType
+from typing import NamedTuple
+from contextlib import contextmanager, nullcontext
 from copy import copy, deepcopy
 from dataclasses import dataclass, field, replace
 
 ID = r"[A-Za-z_](?:[A-Za-z0-9_]|-[A-Za-z_])*"
 _ECONOMY = ("recipe", "worth", "source")
 _LAWS = (*_ECONOMY, "gate")
-_DECLARATIONS = ("world", "actor", "rule", "proc", *_LAWS)
+_DECLARATIONS = ("world", "actor", "rule", "proc", "func", "type", *_LAWS)
 _MODULE_DIRECTIVES = ("module", "import")
 INTERNAL_EVENT = re.compile(r"line[0-9]+")
 
@@ -50,7 +55,32 @@ class LimitError(ProgramError):
     """A world exceeded its execution budget."""
 
 
-LANGUAGE_VERSION = (7, 0)
+class CapabilityError(ProgramError):
+    """The host did not grant every capability required by the program."""
+
+
+LANGUAGE_VERSION = (8, 0)
+_EFFECT_BY_KIND = {
+    "author": "author", "narrate": "author", "invent": "author",
+    "forge": "forge", "transfer": "forge", "discard": "forge", "draw": "forge",
+    "propose": "propose", "promote": "promote", "revive": "promote",
+    "retract": "promote", "quarantine": "promote", "enact": "promote",
+}
+_EFFECTS = frozenset(_EFFECT_BY_KIND.values()) | {"rng"}
+_PROOF_CAPABILITY = {"witness": "witnesses", "log_ref": "events", "backing": "backing"}
+_CAPABILITIES = frozenset(_PROOF_CAPABILITY.values()) | {"generation"}
+
+
+def _validated_names(names, allowed, category, line):
+    seen = set()
+    for name in names:
+        if name not in allowed:
+            raise TypeError(f"line {line}: unknown-{category}: {name}")
+        if name in seen:
+            raise TypeError(f"line {line}: repeated-{category}: {name}")
+        seen.add(name)
+    return seen
+
 _SCALARS = ("int", "bool", "str")
 
 
@@ -68,10 +98,10 @@ def _validate_limit(key, value):
         raise TypeError(f"invalid-limit: {key} requires a positive integer")
 
 
-def _charge(world, limits, counter, amount=1):
+def _charge(world, limits, counter, amount=1, *, line=None):
     world.usage[counter] += amount
     if world.usage[counter] > limits[counter]:
-        raise LimitError(f"limit-exceeded: {counter} exceeded {limits[counter]}")
+        raise LimitError(f"limit-exceeded: {counter} exceeded {limits[counter]}", line=line)
 
 
 class GenerationError(Exception):
@@ -118,6 +148,31 @@ class VerifyError:
         return f"{self.code} {self.detail}"
 
 
+def _same_value(left, right):
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, (list, tuple)):
+        return len(left) == len(right) and all(_same_value(a, b) for a, b in zip(left, right))
+    return left == right
+
+
+@dataclass(frozen=True, eq=False)
+class ADT:
+    name: str
+    ctor: str
+    fields: tuple
+
+    def __eq__(self, other):
+        if not isinstance(other, ADT) or (self.name, self.ctor) != (other.name, other.ctor):
+            return False
+        left, right = dict(self.fields), dict(other.fields)
+        return left.keys() == right.keys() and all(_same_value(v, right[k]) for k, v in left.items())
+
+    def get(self, field):
+        value = dict(self.fields)[field]
+        return list(value) if isinstance(value, tuple) else value
+
+
 @dataclass
 class Proposal:
     expression: str
@@ -126,7 +181,7 @@ class Proposal:
     status: str = "proposed"
     evidence: tuple = ()
     reasons: list = field(default_factory=list)
-    value: int | bool | str | list[int] | list[bool] | list[str] | None = None
+    value: int | bool | str | ADT | list[int | bool | str | ADT] | None = None
     origin: str = "propose"
     generated: bool = False
     provider: str | None = None
@@ -144,6 +199,7 @@ class Patch:
 
     evidence: tuple = ()
     evidence_ids: tuple = ()
+    definition_changes: tuple = ()
 
 
 @dataclass
@@ -192,6 +248,32 @@ def proofs(source):
         yield kind, name.lstrip("#")
 
 
+def _validate_claim(claim):
+    if (not isinstance(claim, dict) or set(claim) - {"ctor", "fields"}
+            or type(claim.get("ctor")) is not str or type(claim.get("fields", {})) is not dict):
+        raise ValueError("invalid claim binding")
+    for key, value in claim.get("fields", {}).items():
+        if type(key) is not str:
+            raise ValueError("invalid claim field")
+        if isinstance(value, dict):
+            _validate_claim(value)
+        elif isinstance(value, list):
+            if any(type(v) not in (str, bool, int) or type(v) is not type(value[0]) for v in value):
+                raise ValueError("invalid claim list")
+        elif type(value) not in (str, bool, int):
+            raise ValueError("invalid claim value")
+
+
+def _claim_matches(pattern, value):
+    if isinstance(pattern, dict):
+        if not isinstance(value, ADT) or value.ctor != pattern["ctor"]:
+            return False
+        fields = dict(value.fields)
+        return all(k in fields and _claim_matches(v, value.get(k))
+                   for k, v in pattern.get("fields", {}).items())
+    return _same_value(pattern, value)
+
+
 def _normalize_binding(binding):
     """A registry binding is None (unbound) or a dict with a required
     ``about`` tuple of target IDs and an optional ``expression`` string."""
@@ -199,10 +281,14 @@ def _normalize_binding(binding):
         return None
     about = binding.get("about")
     if about is None:
-        return {"about": (), "expression": binding.get("expression")}
+        about = ()
     if isinstance(about, str):
         about = (about,)
-    return {"about": tuple(about), "expression": binding.get("expression")}
+    result = {"about": tuple(about), "expression": binding.get("expression")}
+    if "claim" in binding:
+        _validate_claim(binding["claim"])
+        result["claim"] = deepcopy(binding["claim"])
+    return result
 
 
 def _normalize_registry(registry):
@@ -235,7 +321,7 @@ def _normalize_backing(backing):
     return result
 
 
-def _binding_error(pid, name, binding, target_expression):
+def _binding_error(pid, name, binding, target_expression, value):
     if binding is None or not binding["about"]:
         return VerifyError("unbound-evidence:", pid, f"{name} (no-binding)")
     if pid not in binding["about"]:
@@ -243,11 +329,13 @@ def _binding_error(pid, name, binding, target_expression):
     expression = binding["expression"]
     if expression is not None and expression != target_expression:
         return VerifyError("unbound-evidence:", pid, f"{name} (expression-mismatch)")
+    if "claim" in binding and not _claim_matches(binding["claim"], value):
+        return VerifyError("unbound-evidence:", pid, f"{name} (claim-mismatch)")
     return None
 
 
 def verify(pid, actor, evidence, threshold, world, witnesses, events, backing, *,
-           limits=DEFAULT_LIMITS, target_expression=None):
+           limits=DEFAULT_LIMITS, target_expression=None, target_value=None):
     if not hasattr(evidence, "__len__"):
         evidence = tuple(evidence)
     _charge(world, limits, "evidence", len(evidence))
@@ -265,7 +353,7 @@ def verify(pid, actor, evidence, threshold, world, witnesses, events, backing, *
             resolved, binding = backing[name]
             if resolved == actor:
                 return VerifyError("self-evidence:", pid, resolved), ()
-            error = _binding_error(pid, name, binding, target_expression)
+            error = _binding_error(pid, name, binding, target_expression, target_value)
             if error:
                 return error, ()
         elif kind == "witness":
@@ -273,14 +361,14 @@ def verify(pid, actor, evidence, threshold, world, witnesses, events, backing, *
                 return VerifyError("missing-evidence:", pid, name), ()
             if name == actor:
                 return VerifyError("self-evidence:", pid, name), ()
-            error = _binding_error(pid, name, witnesses[name], target_expression)
+            error = _binding_error(pid, name, witnesses[name], target_expression, target_value)
             if error:
                 return error, ()
             resolved = name
         else:
             if name not in events or INTERNAL_EVENT.fullmatch(name):
                 return VerifyError("missing-evidence:", pid, name), ()
-            error = _binding_error(pid, name, events[name], target_expression)
+            error = _binding_error(pid, name, events[name], target_expression, target_value)
             if error:
                 return error, ()
             resolved = name
@@ -306,7 +394,7 @@ class Token:
 
 _LEX = re.compile(
     rf'(?P<skip>\s+|//[^\r\n]*)|(?P<IDENT>{ID})|(?P<NUM>[0-9]+)|'
-    r'(?P<STRING>"(?:[^"\\]|\\[\s\S])*")|>=|<=|==|!=|[{}()\[\],#+*/%<>-]|.',
+    r'(?P<STRING>"(?:[^"\\]|\\[\s\S])*")|:-|=>|>=|<=|==|!=|[{}()\[\],#+*/%<>-]|.',
 )
 _NEWLINE = re.compile(r"\r\n?|\n")
 
@@ -356,6 +444,43 @@ class Statement:
     start: int = 0
     end: int = 0
     exported: bool = False
+    has_else: bool = False
+
+
+class NamedArguments(list):
+    """Source order for evaluation, declaration order for rendering."""
+    order = ()
+
+    def canonical(self):
+        fields = dict(self)
+        return [(k, fields[k]) for k in self.order] if self.order else self
+
+
+_INTRINSICS = frozenset(("len", "rng", "count", "sum", "max", "map", "filter", "fold"))
+_POSITIONAL = frozenset(("apply", "call", *_INTRINSICS))
+
+
+def _positional_call(name, line, args, legacy_string):
+    if legacy_string and name != "rng":
+        return ("call", line, name, args[0][2])
+    if name in ("rng", "len", "sum", "max") and len(args) == 1:
+        return (name, line, args[0])
+    if name == "count" and len(args) == 2 and all(n[0] == "rule" for n in args):
+        return (name, line, args[0][2], args[1][2])
+    if name in ("map", "filter", "fold") and len(args) == (3 if name == "fold" else 2) and args[-1][0] == "rule":
+        return (name, line, *args[:-1], args[-1][2])
+    return ("apply", line, name, args)
+
+
+class _LocatedExpr(tuple):
+    """Keep runtime fault locations outside the semantic AST tuple."""
+
+    @classmethod
+    def at(cls, node, token, source):
+        expr = cls(node)
+        expr.token = token
+        expr.source = source
+        return expr
 
 
 class Parser:
@@ -384,7 +509,10 @@ class Parser:
     def parse(self):
         statements = []
         while self.current.kind != "EOF":
-            statements.append(self.statement(False))
+            try:
+                statements.append(self.statement(False))
+            except RecursionError as exc:
+                raise ProgramError("expression too deeply nested", **_position(self.source, self.current)) from exc
         return statements
 
     def block(self, first, in_amend):
@@ -442,6 +570,8 @@ class Parser:
             op = self.current
             self.index += 1
             left = ("bin", op.line, op.text, left, operand())
+            if op.text in ("/", "%"):
+                left = _LocatedExpr.at(left, op, self.source)
             if single:
                 break
         return left
@@ -472,12 +602,58 @@ class Parser:
             self.take("-")
             return ("un", line, "-", self.unary())
         node = self.atom()
-        while self.current.kind == "[":
-            line = self.current.line
+        while self.current.kind in ("[", "."):
+            if self.current.kind == ".":
+                if self.tokens[self.index + 1].kind != "IDENT":
+                    break
+                line = self.current.line
+                self.take(".")
+                node = ("field", line, node, self.word())
+                continue
+            token = self.current
             self.take("[")
-            node = ("index", line, node, self.expr())
+            node = _LocatedExpr.at(("index", token.line, node, self.expr()), token, self.source)
             self.take("]")
         return node
+
+    def value_type(self):
+        token = self.current
+        is_list = token.text == "list" and self.tokens[self.index + 1].kind == "["
+        if is_list:
+            self.word("list")
+            self.take("[")
+            token = self.current
+        if token.text not in _SCALARS and token.kind != "IDENT":
+            raise ProgramError(f"line {token.line}: invalid parameter type: {token.text}", **_position(self.source, token))
+        annotation = self.word()
+        if is_list:
+            self.take("]")
+            annotation = f"list[{annotation}]"
+        return annotation
+
+    def pattern(self):
+        token = self.current
+        if token.kind == "-":
+            self.take("-")
+            return ("int", token.line, -int(self.take("NUM")))
+        if token.kind == "NUM":
+            return ("int", token.line, int(self.take("NUM")))
+        if token.kind == "STRING":
+            return ("str", token.line, _decode(self.take("STRING")))
+        if token.text in ("true", "false"):
+            return ("bool", token.line, self.word() == "true")
+        name = self.word()
+        if self.current.kind != "(":
+            return ("rule", token.line, name)
+        self.take("(")
+        parts = []
+        if self.current.kind != ")":
+            parts.append(self.pattern())
+            while self.current.kind == ",":
+                self.take(",")
+                parts.append(self.pattern())
+        self.take(")")
+        return ("apply", token.line, name, tuple(parts))
 
     def atom(self):
         token = self.current
@@ -502,28 +678,147 @@ class Parser:
         if token.kind == "STRING":
             return ("str", line, _decode(self.take("STRING")))
         name = self.word()
+        if name == "listof" and self.current.kind == "IDENT" and self.listof_operand():
+            return ("listof", line, self.word())
+        if name == "match" and self.current.kind in ("IDENT", "NUM", "STRING", "-", "["):
+            # An index or subtraction on the identifier match can also precede
+            # a statement block. The first arm arrow distinguishes the two.
+            start = self.index
+            try:
+                subject = self.expr()
+                self.take("{")
+                pattern = self.pattern()
+                self.take("=>")
+            except ProgramError:
+                self.index = start
+            else:
+                arms = [(pattern, self.expr())]
+                while self.current.kind == ",":
+                    self.take(",")
+                    pattern = self.pattern()
+                    self.take("=>")
+                    arms.append((pattern, self.expr()))
+                self.take("}")
+                return ("match", line, subject, tuple(arms))
         if name in ("origin", "status") and self.current.text == "of":
             self.word("of")
-            return (name, line, self.word())
+            return _LocatedExpr.at((name, line, self.word()), token, self.source)
         if self.current.kind == "(":
             self.take("(")
             legacy_string = self.current.kind == "STRING" and self.tokens[self.index + 1].kind == ")"
-            if name == "rng" or (name == "len" and not legacy_string):
-                node = (name, line, self.expr())
-            elif name == "count" and self.current.kind == "IDENT":
+            if self.current.kind == "IDENT" and self.tokens[self.index + 1].kind == ":":
+                fields = NamedArguments()
+                while True:
+                    key = self.word()
+                    self.take(":")
+                    fields.append((key, self.expr()))
+                    if self.current.kind != ",":
+                        break
+                    self.take(",")
+                node = ("construct", line, name, fields)
+            elif name == "count" and [t.kind for t in self.tokens[self.index:self.index + 4]] == [
+                    "IDENT", ",", "IDENT", ")"]:
                 holder = self.word()
                 self.take(",")
                 node = ("count", line, holder, self.word())
             else:
-                node = ("call", line, name, _decode(self.take("STRING")))
+                exprs = []
+                if self.current.kind != ")":
+                    exprs.append(self.expr())
+                    while self.current.kind == ",":
+                        self.take(",")
+                        if (name in ("map", "filter", "fold") and self.current.kind == "IDENT"
+                                and self.tokens[self.index + 1].kind == ")"):
+                            exprs.append(("rule", self.current.line, self.word()))
+                        else:
+                            exprs.append(self.expr())
+                node = _positional_call(name, line, tuple(exprs), legacy_string)
             self.take(")")
+            if node[0] == "max":
+                node = _LocatedExpr.at(node, token, self.source)
             return node
         if name in ("true", "false"):
             return ("bool", line, name == "true")
         return ("rule", line, name)
 
+    def listof_operand(self):
+        # Prefer an existing statement or infix boundary when listof is a bare name.
+        following = self.tokens[self.index + 1]
+        if following.kind in ("EOF", "}", ")", "]", ",") or following.text == "by":
+            return True
+        boundaries = {*_DECLARATIONS, *_MODULE_DIRECTIVES, "let", "log", "if", "tick", "repeat",
+                      "view", "setup", "hold", "export", "version", "requires", "limits", "on",
+                      "emit", "amend", "author", "call", "narrate", "invent", "propose", "promote",
+                      "revive", "retract", "quarantine", "enact", "forge", "transfer", "discard",
+                      "draw", "opposes", "and", "or", "by", "with", "as", "when", "in", "else"}
+        if self.current.text == "by" and self.tokens[self.index + 2].text == "as":
+            return False
+        return (self.current.text not in boundaries or following.text in boundaries
+                or following.kind in ("+", "-", "*", "/", "%", "==", "!=", "<", ">", "<=", ">=", "."))
+
+    def relation_atom(self):
+        line = self.current.line
+        name = self.word()
+        self.take("(")
+        args = []
+        if self.current.kind != ")":
+            while True:
+                arg = self.pattern()
+                if arg[0] not in ("int", "str", "bool", "rule"):
+                    raise ProgramError(f"line {line}: expected variable or literal")
+                args.append(arg)
+                if self.current.kind != ",":
+                    break
+                self.take(",")
+        self.take(")")
+        return ("apply", line, name, tuple(args))
+
+    def derive_block(self):
+        self.take("{")
+        clauses = []
+        while True:
+            head = self.relation_atom()
+            self.take(":-")
+            items = []
+            while True:
+                negative = self.current.text == "not"
+                if negative:
+                    self.word("not")
+                    item = self.relation_atom()
+                else:
+                    direct = self.current.kind == "IDENT" and self.tokens[self.index + 1].kind == "("
+                    start = self.index
+                    item = self.expr()
+                    mode = "guard"
+                    if direct and item[0] in _POSITIONAL:
+                        end = self.index
+                        self.index = start
+                        try:
+                            self.relation_atom()
+                            mode = "direct" if self.index == end else "expression-call"
+                        except ProgramError:
+                            mode = "expression-call"
+                        self.index = end
+                items.append(("negative" if negative else mode, item))
+                if self.current.kind != ",":
+                    break
+                self.take(",")
+            clauses.append((head, tuple(items)))
+            if self.current.kind == "}":
+                break
+        self.take("}")
+        return tuple(clauses)
+
+    def names(self):
+        names = [self.word()]
+        while self.current.kind == ",":
+            self.take(",")
+            names.append(self.word())
+        return tuple(names)
+
     def statement(self, in_amend):
         first = self.current
+        has_else = False
         kind = first.text
         self.index += 1
         if kind == "export":
@@ -541,6 +836,8 @@ class Parser:
             if self.current.kind not in ("IDENT", "}", "EOF") or self.current.text in ("and", "or"):
                 raise TypeError("invalid-version: expected major.minor", **_position(self.source, first))
             args = tuple(token.text.lstrip("0") or "0" for token in components[::2])
+        elif kind == "requires":
+            args = (self.names(),)
         elif kind == "limits":
             self.take("{")
             items = []
@@ -571,7 +868,7 @@ class Parser:
             args = (name, selected)
         elif kind in ("world", "actor", "enact", "module"):
             args = (self.word(),)
-        elif kind in ("proc", "call"):
+        elif kind in ("proc", "func", "call"):
             name = self.word()
             self.take("(")
             items = []
@@ -582,30 +879,55 @@ class Parser:
                     else:
                         param = self.word()
                         self.take(":")
-                        token = self.current
-                        is_list = token.text == "list"
-                        if is_list:
-                            self.word("list")
-                            self.take("[")
-                            token = self.current
-                        if token.text not in _SCALARS:
-                            raise ProgramError(f"line {token.line}: invalid parameter type: {token.text}", **_position(self.source, token))
-                        annotation = self.word()
-                        if is_list:
-                            self.take("]")
-                            annotation = f"list[{annotation}]"
+                        annotation = self.value_type()
                         items.append((param, annotation))
                     if self.current.kind != ",":
                         break
                     self.take(",")
             self.take(")")
             args = (name, tuple(items))
+            if kind == "func":
+                self.take(":")
+                result = self.value_type()
+                self.take("=")
+                args += (result, self.expr())
             if kind == "proc":
                 author = self.current.text == "author"
                 if author:
                     self.word("author")
+                clause = ()
+                if self.current.text == "effects":
+                    self.word("effects")
+                    self.take("{")
+                    clause = (self.names() if self.current.kind != "}" else (),)
+                    self.take("}")
+                    if self.current.text == "author":
+                        self.word("author")
+                        author = True
                 self.take("{")
-                args += (author, self.block(first, in_amend))
+                args += (author, *clause, self.block(first, in_amend))
+        elif kind == "type":
+            name = self.word()
+            self.take("=")
+            variants = []
+            while True:
+                ctor = self.word()
+                fields = []
+                if self.current.kind == "(":
+                    self.take("(")
+                    while True:
+                        key = self.word()
+                        self.take(":")
+                        fields.append((key, self.value_type()))
+                        if self.current.kind != ",":
+                            break
+                        self.take(",")
+                    self.take(")")
+                variants.append((ctor, tuple(fields)))
+                if self.current.kind != "|":
+                    break
+                self.take("|")
+            args = (name, tuple(variants))
         elif kind == "let":
             name = self.word()
             self.take("=")
@@ -616,6 +938,8 @@ class Parser:
             args = (left, self.expr())
         elif kind == "rule":
             args = (self.word(), self.take("STRING"))
+            if self.current.kind == "{":
+                args += (self.derive_block(),)
         elif kind == "view":
             holder, material = self.word(), self.word()
             self.word("as")
@@ -650,6 +974,7 @@ class Parser:
             then_body = self.block(first, in_amend)
             else_body = ()
             if self.current.text == "else":
+                has_else = True
                 self.word("else")
                 if self.current.text == "if":
                     else_body = (self.statement(in_amend),)
@@ -743,7 +1068,7 @@ class Parser:
             text = _NEWLINE.split(self.source[start:], maxsplit=1)[0].strip()
             raise ProgramError(f"line {first.line}: unknown statement: {text}", **_position(self.source, first))
         return Statement(first.line, self.raw(first), kind, args, first.column, first.start,
-                         self.tokens[self.index - 1].end)
+                         self.tokens[self.index - 1].end, has_else=has_else)
 
 
 def _patch(statement):
@@ -766,11 +1091,26 @@ def render_expr(node):
         return json.dumps(value, ensure_ascii=False)
     if kind in ("int", "rule"):
         return str(value)
+    if kind == "listof":
+        return f"listof {value}"
     if kind == "list":
         return "[" + ", ".join(map(render_expr, value)) + "]"
+    if kind == "construct":
+        fields = ", ".join(f"{k}: {render_expr(v)}" for k, v in args[0].canonical())
+        return f"{value}({fields})"
+    if kind == "match":
+        arms = ", ".join(f"{render_expr(p)} => {render_expr(e)}" for p, e in args[0])
+        return f"match {render_expr(value)} {{ {arms} }}"
+    if kind == "field":
+        return f"{render_expr(value)}.{args[0]}"
     if kind == "index":
         return f"{render_expr(value)}[{render_expr(args[0])}]"
-    if kind in ("len", "rng"):
+    if kind == "apply":
+        return f"{value}({', '.join(map(render_expr, args[0]))})"
+    if kind in ("map", "filter", "fold"):
+        operands = [render_expr(expr) for expr in (value, *args[:-1])]
+        return f"{kind}({', '.join([*operands, args[-1]])})"
+    if kind in ("len", "rng", "sum", "max"):
         return f"{kind}({render_expr(value)})"
     if kind in ("origin", "status"):
         return f"{kind} of {value}"
@@ -784,17 +1124,368 @@ def render_expr(node):
     return f"({render_expr(args[0])} {value} {render_expr(args[1])})"
 
 
+_DEFINITION_KINDS = ("proc", "rule", "recipe", "func", "type")
+
+
+def _definition_block(body):
+    return " ".join(("{", *(_definition_statement(stmt) for stmt in body), "}"))
+
+
+def _literal_text(literal):
+    return json.dumps(_decode(literal), ensure_ascii=False)
+
+
+def _definition_statement(stmt):
+    kind, a = stmt.kind, stmt.args
+    if kind in ("propose", "invent"):
+        return f"{kind} {render_expr(a[0])} by {a[1]} as {a[2]}"
+    if kind in ("promote", "revive", "retract"):
+        minimum = "" if a[1] is None else " >= " + render_expr(a[1])
+        proofs = ", ".join(f"{p}(#{n})" if p == "log_ref" else f"{p}({n})" for p, n in a[2])
+        return f"{kind} {a[0]} when evidence{minimum} with {proofs}"
+    if kind == "quarantine":
+        return f"quarantine {a[0]} because {_literal_text(a[1])}"
+    if kind == "forge":
+        return f"forge {a[0]} by {a[1]}"
+    if kind == "transfer":
+        return f"transfer {a[0]} x{a[1]} from {a[2]} to {a[3]}"
+    if kind == "discard":
+        return f"discard {a[0]} x{a[1]} by {a[2]}"
+    if kind == "draw":
+        return f"draw {a[0]} x{a[1]} from source by {a[2]}"
+    if kind in ("enact", "emit"):
+        return f"{kind} {a[0]}"
+    if kind in ("log", "narrate"):
+        return f"{kind} {_literal_text(a[0])}"
+    if kind == "let":
+        return f"let {a[0]} = {render_expr(a[1])}"
+    if kind == "call":
+        return f"call {a[0]}({', '.join(map(render_expr, a[1]))})"
+    if kind == "if":
+        branch = f"if {render_expr(a[0])} {_definition_block(a[1])}"
+        return branch + (" else " + _definition_block(a[2]) if stmt.has_else else "")
+    if kind == "view":
+        return f"view {a[0]} {a[1]} as {a[2]} in {_definition_block(a[3])}"
+    if kind == "tick":
+        return "tick " + _definition_block(a[0])
+    if kind == "repeat":
+        return f"repeat {render_expr(a[0])} {_definition_block(a[1])}"
+    raise ProgramError(f"unsupported definition body statement: {kind}")
+
+
+def _definition_text(stmt, funcs=()):
+    name, *args = stmt.args
+    if stmt.kind == "type":
+        variants = []
+        for ctor, fields in args[0]:
+            params = ", ".join(f"{key}: {annotation}" for key, annotation in fields)
+            variants.append(f"{ctor}({params})" if fields else ctor)
+        return f"type {name} = " + " | ".join(variants)
+    if stmt.kind == "rule":
+        text = f"rule {name} {_literal_text(args[0])}"
+        if len(args) == 1:
+            return text
+        clauses = []
+        for head, items in args[1]:
+            body = ", ".join(("not " if mode == "negative" else "") +
+                             render_expr(_atom_literals(item) if mode == "direct" and item[0] == "apply" and item[2] not in funcs else item)
+                             for mode, item in items)
+            clauses.append(f"{render_expr(head)} :- {body}")
+        return text + " { " + "; ".join(clauses) + " }"
+    if stmt.kind == "func":
+        params, result, body = args
+        signature = ", ".join(f"{param}: {annotation}" for param, annotation in params)
+        return f"func {name}({signature}) : {result} = {render_expr(body)}"
+    if stmt.kind == "proc":
+        params, author, *clause, body = args
+        signature = ", ".join(f"{param}: {annotation}" for param, annotation in params)
+        annotation = "author " if author else ""
+        if clause:
+            atoms = ", ".join(sorted(clause[0]))
+            annotation = "effects {" + (" " + atoms if atoms else "") + " } "
+        return f"proc {name}({signature}) " + annotation + _definition_block(body)
+    if stmt.kind == "recipe":
+        def resources(side):
+            return ", ".join(f"{m} x{n}" for m, n in sorted(args[0][side].items()))
+        return f"recipe {name} consumes {resources('consumes')} produces {resources('produces')}"
+    raise ProgramError(f"unsupported definition: {stmt.kind}")
+
+
+def _classify_definitions(statements, known=None):
+    hashes = {}
+    records = {} if known is None else known.copy()
+    funcs = {s.args[0] for s in statements if s.kind == "func"}
+    funcs.update(name for kind, name, _ in records.values() if kind == "func")
+    for stmt in statements:
+        if stmt.kind in _DEFINITION_KINDS:
+            key = stmt.kind, stmt.args[0]
+            # JSON permits escaped lone surrogates, which have no UTF-8 encoding.
+            form = re.sub(r"[\ud800-\udfff]", lambda m: f"\\u{ord(m[0]):04x}", _definition_text(stmt, funcs))
+            digest = hashlib.sha256(form.encode("utf-8")).hexdigest()
+            record = (*key, form)
+            if records.setdefault(digest, record) != record:
+                raise ProgramError(f"definition-hash-collision: {digest}")
+            hashes[key] = digest
+    return hashes, records
+
+
 _BINARY = {"+": operator.add, "-": operator.sub, "*": operator.mul,
            "<": operator.lt, "<=": operator.le, ">": operator.gt, ">=": operator.ge,
            "==": operator.eq, "!=": operator.ne}
 
 
-def evaluate(node, world, borrows=None, env=None, *, condition=False):
+def _freeze(value):
+    return tuple(value) if isinstance(value, list) else value
+
+
+def _match_pattern(pattern, subject, bindings, ctors):
+    kind, _, name, *args = pattern
+    if kind == "rule":
+        if name == "_":
+            return True
+        if isinstance(subject, ADT) and ctors.get(name) == (subject.name, ()):
+            return name == subject.ctor
+        bindings[name] = subject
+        return True
+    if kind == "apply":
+        return (isinstance(subject, ADT) and subject.ctor == name and
+                all(_match_pattern(p, subject.get(k), bindings, ctors)
+                    for p, (k, _) in zip(args[0], ctors[name][1])))
+    return type(subject) is type(name) and subject == name
+
+
+_WORKER_KINDS = frozenset(("int", "bool", "str", "rule", "count", "origin", "status",
+                           "field", "construct", "match", "apply", "list", "len", "index",
+                           "un", "bin", "map", "filter", "fold", "sum", "max"))
+
+
+def _certified(exprs, checker):
+    pending = list(exprs)
+    visited = set()
+    while pending:
+        for node in _walk_expr(pending.pop()):
+            kind = node[0]
+            if kind not in _WORKER_KINDS or _is_query(node, checker.columns):
+                return False
+            if kind in ("apply", "map", "filter", "fold"):
+                name = node[2] if kind == "apply" else node[-1]
+                if name not in checker.funcs:
+                    return False
+                if name not in visited:
+                    visited.add(name)
+                    pending.append(checker.funcs[name].args[-1])
+    return True
+
+
+class _ProposalView(NamedTuple):
+    status: str
+    origin: str
+    actor: str
+    provider: str | None
+    line: int
+    evidence: tuple
+
+
+@dataclass(frozen=True)
+class _WorkerSnapshot:
+    inventory: MappingProxyType
+    proposals: MappingProxyType
+    resource_provenance: MappingProxyType
+
+    @classmethod
+    def capture(cls, world):
+        proposals = {k: _ProposalView(p.status, p.origin, p.actor, p.provider, p.line,
+                                      tuple(p.evidence)) for k, p in world.proposals.items()}
+        provenance = {k: MappingProxyType({field: record[field]
+                                            for field in ("source", "actor", "line") if field in record})
+                      for k, record in world.resource_provenance.items()}
+        return cls(MappingProxyType(world.inventory.copy()), MappingProxyType(proposals),
+                   MappingProxyType(provenance))
+
+
+@dataclass
+class _WorkerEvaluation:
+    funcs: MappingProxyType
+    ctors: MappingProxyType
+    remaining: int
+    charges: list = field(default_factory=list)
+    columns = frozenset()
+
+    def charge(self, line):
+        self.charges.append(line)
+        if len(self.charges) > self.remaining:
+            # Commit replays this event through _charge to produce the real diagnostic.
+            raise LimitError("worker step budget exhausted", line=line)
+
+
+class _UnitResult(NamedTuple):
+    ordinal: int
+    value: object
+    charges: tuple
+    error: ProgramError | None
+
+
+def _compute_element(ordinal, expr, snapshot, borrows, env, worker, entry_line):
+    try:
+        if entry_line is not None:
+            worker.charge(entry_line)
+        value = evaluate(expr, snapshot, borrows, env, checker=worker)
+    except ProgramError as error:
+        return _UnitResult(ordinal, None, tuple(worker.charges), error)
+    return _UnitResult(ordinal, value, tuple(worker.charges), None)
+
+
+def _commit_unit(results, world, limits):
+    values = []
+    pending = {}
+    for result in results:
+        if result.ordinal < len(values) or result.ordinal in pending:
+            raise RuntimeError("duplicate unit result")
+        pending[result.ordinal] = result
+        while len(values) in pending:
+            current = pending.pop(len(values))
+            for line in current.charges:
+                _charge(world, limits, "steps", line=line)
+            if current.error is not None:
+                raise current.error
+            values.append(current.value)
+    if pending:
+        raise RuntimeError("missing unit result")
+    return values
+
+
+def _worker_snapshot(checker, world):
+    if checker.worker_snapshot is None:
+        checker.worker_snapshot = _WorkerSnapshot.capture(world)
+    return checker.worker_snapshot
+
+
+def _run_unit(tasks, world, borrows, checker, entry_line=None):
+    snapshot = _worker_snapshot(checker, world)
+    borrows = MappingProxyType(dict(borrows or {}))
+    funcs = MappingProxyType(checker.funcs.copy())
+    ctors = MappingProxyType(checker.ctors.copy())
+
+    def arguments():
+        for ordinal, (expr, env) in enumerate(tasks):
+            fixed_env = MappingProxyType({k: _freeze(v) for k, v in (env or {}).items()})
+            remaining = checker.limits["steps"] - world.usage["steps"]
+            worker = _WorkerEvaluation(funcs, ctors, remaining)
+            yield ordinal, expr, snapshot, borrows, fixed_env, worker, entry_line
+
+    def results():
+        args = arguments()
+        if checker.executor is None:
+            for task in args:
+                yield _compute_element(*task)
+            return
+
+        # Bound speculation even when an early ordinal exhausts the step budget.
+        while batch := list(islice(args, checker.unit_batch_size)):
+            futures = [checker.executor.submit(_compute_element, *task) for task in batch]
+            # Surface unexpected worker failures even beyond a language-error prefix.
+            completed = [future.result() for future in futures]
+            yield from completed
+
+    return _commit_unit(results(), world, checker.limits)
+
+
+def _unit_enabled(world, checker, condition):
+    return checker is not None and not condition and not isinstance(world, _WorkerSnapshot)
+
+
+def _evaluate_group(exprs, world, borrows, env, condition, checker):
+    if exprs and _unit_enabled(world, checker, condition) and _certified(exprs, checker):
+        return _run_unit(((expr, env) for expr in exprs), world, borrows, checker)
+    return [evaluate(expr, world, borrows, env, condition=condition, checker=checker)
+            for expr in exprs]
+
+
+def evaluate(node, world, borrows=None, env=None, *, condition=False, checker=None):
     kind, line, value, *args = node
+
+    def child(expr):
+        return evaluate(expr, world, borrows, env, condition=condition, checker=checker)
+
+    def charge():
+        if isinstance(checker, (_WorkerEvaluation, _ClauseEvaluation)):
+            checker.charge(line)
+        else:
+            # Condition limits belong to the enclosing statement (via _diagnostics).
+            _charge(world, checker.limits if checker else DEFAULT_LIMITS, "steps",
+                    line=None if condition else line)
+
+    def fault(message, **position):
+        if isinstance(checker, _WorkerEvaluation) and isinstance(node, _LocatedExpr):
+            position = _position(node.source, node.token)
+        return ProgramError(f"line {line}: {message}", **position)
+
+    def invoke(name, values):
+        _, params, _, body = checker.funcs[name].args
+        bindings = {param: arg for (param, _), arg in zip(params, values)}
+        return evaluate(body, world, env=bindings, condition=condition, checker=checker)
+
+    if checker and _is_query(node, checker.columns):
+        value = _call_name(node)
+        values = () if kind == "listof" else tuple(child(e) for e in _operands(node))
+        rows = _relations(checker, world, line)[value]
+        if kind == "listof":
+            return [row[0] for row in sorted(rows.values(), key=lambda r: _value_text(r[0]))]
+        return _row_key(values) in rows
+    if kind == "field":
+        return child(value).get(args[0])
+    if kind == "construct":
+        name, fields = checker.ctors[value]
+        values = {k: _freeze(child(e)) for k, e in args[0]}
+        return ADT(name, value, tuple((k, values[k]) for k, _ in fields))
+    if kind == "match":
+        charge()
+        subject = child(value)
+        for pattern, expr in args[0]:
+            bindings = {}
+            if _match_pattern(pattern, subject, bindings, checker.ctors):
+                return evaluate(expr, world, borrows, ChainMap(bindings, env or {}),
+                                condition=condition, checker=checker)
+    if kind == "apply":
+        values = _evaluate_group(args[0], world, borrows, env, condition, checker)
+        charge()
+        return invoke(value, values)
+    if kind in ("map", "filter", "fold", "sum", "max"):
+        items = child(value)
+        if kind == "max" and not items:
+            raise fault("empty-max: max of empty list", line=line)
+        result = child(args[0]) if kind == "fold" else 0
+        if kind in ("map", "filter"):
+            result = []
+        elif kind == "max":
+            result = items[0]
+        if (items and kind in ("map", "filter") and _unit_enabled(world, checker, condition)
+                and _certified((node,), checker)):
+            _, params, _, body = checker.funcs[args[0]].args
+            tasks = ((body, {params[0][0]: item}) for item in items)
+            values = _run_unit(tasks, world, None, checker, entry_line=line)
+            return values if kind == "map" else [item for item, keep in zip(items, values) if keep]
+        for item in items:
+            charge()
+            if kind == "map":
+                result.append(invoke(args[0], (item,)))
+            elif kind == "filter":
+                if invoke(args[0], (item,)):
+                    result.append(item)
+            elif kind == "fold":
+                result = invoke(args[1], (result, item))
+            elif kind == "sum":
+                result += item
+            else:
+                result = max(result, item)
+        return result
     if kind == "rule" and borrows and value in borrows:
         return world.inventory[borrows[value]]
     if kind == "rule" and env and value in env:
-        return env[value]
+        bound = env[value]
+        return list(bound) if isinstance(checker, _WorkerEvaluation) and isinstance(bound, tuple) else bound
+    if kind == "rule" and checker and value in checker.ctors:
+        return ADT(checker.ctors[value][0], value, ())
     if kind in ("origin", "status"):
         if kind == "origin" and borrows and value in borrows:
             holder, material = borrows[value]
@@ -809,7 +1500,7 @@ def evaluate(node, world, borrows=None, env=None, *, condition=False):
             return f"forged by {record['actor']} at line {record['line']}"
         proposal = world.proposals.get(value)
         if proposal is None:
-            raise ProgramError(f"line {line}: proposal unavailable: {value}")
+            raise fault(f"proposal unavailable: {value}")
         if kind == "status":
             return proposal.status
         if proposal.origin == "author":
@@ -821,17 +1512,18 @@ def evaluate(node, world, borrows=None, env=None, *, condition=False):
             result += f"; evidence: {', '.join(proposal.evidence)}"
         return result
     if kind == "list":
-        return [evaluate(item, world, borrows, env, condition=condition) for item in value]
+        return _evaluate_group(value, world, borrows, env, condition, checker)
     if kind in ("len", "index"):
-        items = evaluate(value, world, borrows, env, condition=condition)
+        items = child(value)
         if kind == "len":
             return len(items)
-        index = evaluate(args[0], world, borrows, env, condition=condition)
+        index = child(args[0])
         if not 0 <= index < len(items):
-            raise ProgramError(f"line {line}: list-index: {index} outside length {len(items)}")
+            raise fault(f"list-index: {index} outside length {len(items)}")
         return items[index]
     if kind == "rng":
-        seed = evaluate(value, world, borrows, env, condition=condition)
+        seed = child(value)
+        charge()
         key = str(seed)
         previous = seed if condition else world.rng_state.get(key, seed)
         state = (previous + 0x9E3779B97F4A7C15) % 2**64
@@ -856,21 +1548,24 @@ def evaluate(node, world, borrows=None, env=None, *, condition=False):
             holder = env.get(holder, holder)
             material = env.get(material, material)
         return world.inventory[holder, material]
-    left = evaluate(args[0], world, borrows, env, condition=condition)
     if kind == "un":
+        left = child(args[0])
         return not left if value == "not" else -left
     if value == "and":
-        return left and evaluate(args[1], world, borrows, env, condition=condition)
+        return child(args[0]) and child(args[1])
     if value == "or":
-        return left or evaluate(args[1], world, borrows, env, condition=condition)
-    right = evaluate(args[1], world, borrows, env, condition=condition)
+        return child(args[0]) or child(args[1])
+    left, right = _evaluate_group(args, world, borrows, env, condition, checker)
     if value in ("/", "%"):
         if right == 0:
-            raise ProgramError(f"line {line}: division by zero")
+            raise fault("division by zero")
         quotient = abs(left) // abs(right)
         if (left < 0) != (right < 0):
             quotient = -quotient
         return quotient if value == "/" else left - quotient * right
+    if value == "+" and isinstance(left, list):
+        for _ in range(len(left) + len(right)):
+            charge()
     return _BINARY[value](left, right)
 
 
@@ -892,6 +1587,16 @@ def _scan_amend_body(statements, closed_names, layer):
                 _scan_amend_body(body, closed_names, layer)
 
 
+def _declaration_candidates(body):
+    for stmt in body:
+        yield stmt
+        if stmt.kind == "if":
+            for branch in stmt.args[1:]:
+                for child in _declaration_candidates(branch):
+                    if child.kind in ("func", "type") or child.kind == "rule" and len(child.args) == 3:
+                        yield child
+
+
 def _walk_body(body):
     for stmt in body:
         yield stmt
@@ -906,6 +1611,9 @@ def _walk_body(body):
 def _diagnostics(source, statements):
     try:
         yield
+    except RecursionError as exc:
+        item = statements[0] if statements else next(_tokens(source))
+        raise ProgramError("expression too deeply nested", **_position(source, item)) from exc
     except ProgramError as error:
         if error.line is None:
             line_match = re.match(r"line (\d+):", str(error))
@@ -932,6 +1640,7 @@ class _Modules:
     def __init__(self, source, statements, modules):
         self.sources = {None: source}
         self.oppositions = {}
+        self.opposition_statements = []
         self.imports = {}
         self.declarations = {}
         self.setups = []
@@ -940,12 +1649,15 @@ class _Modules:
 
         seen_names = {}
         for owner, body in self.ordered.items():
-            for stmt in body:
+            for stmt in _declaration_candidates(body):
                 if stmt.kind not in _DECLARATIONS:
                     continue
                 name = stmt.args[0]
                 key = (stmt.kind, name) if stmt.kind in _LAWS else name
                 if len(self.ordered) > 1 and key in seen_names:
+                    if stmt.kind == "type":
+                        raise TypeError(f"line {stmt.line}: repeated-type: {name}",
+                                        **_position(self.sources[owner], stmt))
                     previous_owner, previous = seen_names[key]
                     duplicate_owner, duplicate = owner, stmt
                     # Rule/proc conflicts use the existing repeated-proc diagnostic.
@@ -995,12 +1707,12 @@ class _Modules:
                     if child.kind == "version":
                         raise TypeError("invalid-version: version must be the first statement",
                                         **_position(source, child))
-                    if child is not stmt and (child.kind in (*_MODULE_DIRECTIVES, "limits", "on")
+                    if child is not stmt and (child.kind in (*_MODULE_DIRECTIVES, "limits", "requires", "on")
                                               or child.kind == "opposes" and id(child) not in patch_oppositions):
                         raise TypeError(f"line {child.line}: {child.kind} is only allowed at top level",
                                         **_position(source, child))
                 if kind == "opposes":
-                    self.declare_opposition(stmt, source)
+                    self.opposition_statements.append((owner, stmt))
                     continue
                 body.append(stmt)
                 continue
@@ -1055,8 +1767,408 @@ class _Modules:
             raise TypeError(f"line {line}: private-name: {name} is private to module {owner}")
 
 
+# Internal spelling distinguishes the empty literal from a user-defined type named never.
+_EMPTY_LIST = "list[<never>]"
+
+
+def _matches(expected, actual):
+    return expected == actual or (actual == _EMPTY_LIST and expected.startswith("list["))
+
+
+_EDB = {"fact": ("str",), "proposal": ("str", "str", "str"),
+        "stock": ("str", "str", "int"), "consumes": ("str", "str", "int"),
+        "produces": ("str", "str", "int")}
+
+
+def _call_name(node):
+    return node[0] if node[0] in _INTRINSICS else node[2]
+
+
+def _is_query(node, columns):
+    return node[0] == "listof" or node[0] in _POSITIONAL and _call_name(node) in columns
+
+
+def _operands(node):
+    kind, line = node[:2]
+    if kind == "call":
+        return (("str", line, node[3]),)
+    if kind == "count":
+        return tuple(("rule", line, arg) for arg in node[2:])
+    if kind in ("map", "filter", "fold"):
+        return (*node[2:-1], ("rule", line, node[-1]))
+    if kind in _INTRINSICS:
+        return node[2:]
+    return node[3]
+
+
+def _atom_literals(atom):
+    if atom[0] != "apply":
+        return atom
+    args = tuple(("int", n[1], -n[3][2]) if n[0] == "un" and n[2] == "-" and n[3][0] == "int"
+                 else n for n in atom[3])
+    return (*atom[:3], args)
+
+
+def _columns(checker, name, line):
+    if name in checker.ctors:
+        checker.require_visible("type", checker.ctors[name][0], line)
+        if not checker.columns[name]:
+            raise TypeError(f"line {line}: rule-arity: {name}")
+    elif name not in _EDB:
+        checker.require_visible("rule", name, line)
+    if name not in checker.columns:
+        raise TypeError(f"line {line}: unknown-relation: {name}")
+    return checker.columns[name]
+
+
+def _guard_calls(node, funcs):
+    """Resolve the legacy single-string call syntax in the pure guard language."""
+    kind, line, value, *args = node
+    if kind == "call" and value in funcs:
+        return ("apply", line, value, _operands(node))
+    if kind == "apply":
+        return (kind, line, value, tuple(_guard_calls(arg, funcs) for arg in args[0]))
+    if kind == "list":
+        return (kind, line, tuple(_guard_calls(arg, funcs) for arg in value))
+    if kind in ("match", "construct"):
+        return node
+    return (kind, line, *(_guard_calls(arg, funcs) if isinstance(arg, tuple) else arg
+                          for arg in node[2:]))
+
+
+def _compile_rules(checker):
+    clauses = []
+    dependencies = {name: [] for name in checker.derived}
+    # Equate column and variable types across every clause, including recursive SCCs.
+    parent, known = {}, {}
+
+    def root(key):
+        while key in parent:
+            key = parent[key]
+        return key
+
+    def constrain(a, b, line):
+        a, b = root(a), root(b)
+        if a == b:
+            return
+        if a in known and b in known and known[a] != known[b]:
+            raise TypeError(f"line {line}: type-mismatch: {known[a]} and {known[b]}")
+        parent[a] = b
+        if a in known:
+            known[b] = known[a]
+
+    for name, cols in checker.columns.items():
+        for i, typ in enumerate(cols):
+            if typ is not None:
+                known[name, i] = typ
+
+    for name, stmt in checker.derived.items():
+        if name in _EDB:
+            raise TypeError(f"line {stmt.line}: reserved-relation: {name}")
+        owner = checker.namespaces.declarations["rule", name][0] if checker.namespaces else None
+        with checker.in_module(owner):
+            for head, items in stmt.args[2]:
+                if head[2] != name:
+                    raise TypeError(f"line {head[1]}: rule-arity: {head[2]}")
+                pos, neg, guards = [], [], []
+                variables, bound = {}, set()
+
+                def variable(arg):
+                    return variables.setdefault(arg[2], ("var", len(clauses), arg[2]))
+
+                def atom(mode, node):
+                    target, line = node[2], node[1]
+                    cols = _columns(checker, target, line)
+                    args = _operands(_atom_literals(node))
+                    if len(cols) != len(args):
+                        raise TypeError(f"line {line}: rule-arity: {target}")
+                    for i, arg in enumerate(args):
+                        kind, _, val = arg[:3]
+                        if kind == "rule" and val == "_":
+                            if mode == "head":
+                                raise TypeError(f"line {line}: unsafe-rule: _")
+                            continue
+                        if kind == "rule":
+                            key = variable(arg)
+                            if mode == "direct":
+                                bound.add(val)
+                        elif kind in ("int", "bool", "str"):
+                            key = ("literal", kind)
+                            known[key] = kind
+                        else:
+                            raise ProgramError(f"line {line}: relation argument must be a variable or literal")
+                        constrain(key, (target, i), line)
+                    return target, args
+
+                _, head_args = atom("head", head)
+                for mode, node in items:
+                    if node[0] in _INTRINSICS and node[0] in checker.columns:
+                        node = ("apply", node[1], node[0], _operands(node))
+                    if mode == "expression-call" and node[0] in ("apply", "call") and node[2] not in checker.funcs:
+                        raise ProgramError(f"line {node[1]}: relation argument must be a variable or literal")
+                    if mode == "negative" or (mode == "direct" and node[0] in ("apply", "call")
+                                               and node[2] not in checker.funcs):
+                        target, args = atom(mode, node)
+                        (neg if mode == "negative" else pos).append((target, args))
+                        if target in dependencies:
+                            dependencies[name].append((target, mode == "negative"))
+                    else:
+                        node = _guard_calls(node, checker.funcs)
+                        guards.append(node)
+                        for part in _walk_expr(node):
+                            if _is_query(part, checker.columns) or part[0] in ("rng", "count", "origin", "status", "listof", "call",
+                                           "match", "construct", "field") or (
+                                    part[0] == "apply" and part[2] in checker.columns):
+                                raise TypeError(f"line {part[1]}: impure-rule: {part[2] if part[0] in ('call','apply') else part[0]}")
+                            if part[0] == "rule":
+                                variable(part)
+                for var in variables:
+                    if var not in bound:
+                        raise TypeError(f"line {head[1]}: unsafe-rule: {var}")
+                clauses.append((name, head_args, pos, neg, guards, variables, owner))
+
+    # Transitive reachability identifies SCCs. A negative edge within one is illegal.
+    reach = {name: {name} for name in dependencies}
+    for name in dependencies:
+        todo = [name]
+        while todo:
+            for target, _ in dependencies[todo.pop()]:
+                if target not in reach[name]:
+                    reach[name].add(target)
+                    todo.append(target)
+    bad = {name for name, edges in dependencies.items() for target, negative in edges
+           if negative and name in reach[target]}
+    for name in dependencies:
+        if any(name in reach[b] for b in bad & reach[name]):
+            raise TypeError(f"line {checker.derived[name].line}: unstratified-rule: {name}")
+
+    levels = dict.fromkeys(dependencies, 0)
+    for _ in levels:
+        for name, edges in dependencies.items():
+            levels[name] = max((levels[target] + negative for target, negative in edges), default=0)
+    for name in dependencies:
+        checker.columns[name] = tuple(known.get(root((name, i))) for i in range(len(checker.columns[name])))
+    strata = {}
+    for name, head, pos, neg, guards, variables, owner in clauses:
+        with checker.in_module(owner):
+            for var, key in variables.items():
+                if root(key) not in known:
+                    raise TypeError(f"unsafe-rule: {var}")
+                checker.bindings[var] = known[root(key)]
+            try:
+                for guard in guards:
+                    if checker.expr_type(guard) != "bool":
+                        raise TypeError(f"line {guard[1]}: type-mismatch: expected bool guard")
+            finally:
+                checker.bindings.clear()
+        strata.setdefault(levels[name], []).append((name, head, pos, neg, guards))
+    return [strata[level] for level in sorted(strata)]
+
+
+def _value_text(value):
+    if isinstance(value, ADT):
+        if not value.fields:
+            return value.ctor
+        return value.ctor + "(" + ", ".join(k + ": " + _value_text(v) for k, v in value.fields) + ")"
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(map(_value_text, value)) + "]"
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _value_key(value):
+    if isinstance(value, ADT):
+        fields = tuple(sorted((k, _value_key(v)) for k, v in value.fields))
+        return (ADT, value.name, value.ctor, fields)
+    if isinstance(value, (list, tuple)):
+        return (list, tuple(map(_value_key, value)))
+    return type(value), value
+
+
+def _row_key(row):
+    return tuple(map(_value_key, row))
+
+
+def _base_relations(checker, world):
+    rows = {name: {} for name in checker.columns}
+
+    def put(name, *row):
+        rows[name][_row_key(row)] = row
+
+    for pid, expression in world.facts.items():
+        put("fact", expression)
+        v = world.proposals[pid].value
+        if (isinstance(v, ADT) and v.ctor in checker.ctors and checker.ctors[v.ctor][1]
+                and _conforms(v, checker.ctors[v.ctor][0], checker)):
+            put(v.ctor, *(v.get(k) for k, _ in checker.ctors[v.ctor][1]))
+    for p in world.proposals.values():
+        put("proposal", p.expression, p.actor, p.status)
+    for (holder, material), count in world.inventory.items():
+        if count > 0:
+            put("stock", holder, material, count)
+    for name, recipe in world.recipes.items():
+        for side in ("consumes", "produces"):
+            for material, count in recipe[side].items():
+                put(side, name, material, count)
+    return rows
+
+
+def _join_row(args, row, env):
+    result = env.copy()
+    for arg, value in zip(args, row):
+        kind, _, term = arg
+        if kind == "rule":
+            if term == "_":
+                continue
+            expected = result.setdefault(term, value)
+        else:
+            expected = term
+        if not _same_value(expected, value):
+            return None
+    return result
+
+
+@dataclass
+class _ClauseEvaluation:
+    funcs: dict
+    ctors: dict
+    remaining: int
+    steps: int = 0
+    columns = frozenset()
+
+    def charge(self, line=None):
+        # Every event in this clause is attributed to the querying statement.
+        self.steps += 1
+        if self.steps > self.remaining:
+            raise LimitError("worker step budget exhausted", line=line)
+
+
+def _clause_candidates(clause, rows, snapshot, context):
+    name, head, pos, neg, guards = clause
+    funcs, ctors, remaining, additions = context
+    worker = _ClauseEvaluation(funcs, ctors, remaining)
+    candidates = {}
+
+    indexes = {}
+
+    def matching_rows(target, args, env):
+        columns = []
+        values = []
+        for column, (kind, _, term) in enumerate(args):
+            if kind == "rule" and (term == "_" or term not in env):
+                continue
+            columns.append(column)
+            values.append(_value_key(env[term] if kind == "rule" else term))
+        if not columns:
+            return rows[target].items()
+        signature = target, tuple(columns)
+        if signature not in indexes:
+            buckets = {}
+            for key, row in rows[target].items():
+                projection = tuple(key[i] for i in columns)
+                buckets.setdefault(projection, []).append((key, row))
+            indexes[signature] = buckets
+        return indexes[signature].get(tuple(values), ())
+
+    def joins(index, env, fresh):
+        if index == len(pos):
+            if fresh or additions is None:
+                yield env
+            return
+        target, args = pos[index]
+        for key, row in matching_rows(target, args, env):
+            binding = _join_row(args, row, env)
+            if binding is not None:
+                # Count a row path on its first appearance, including wildcard matches.
+                new_prefix = fresh or additions is None or key in additions.get(target, ())
+                if new_prefix:
+                    worker.charge()
+                yield from joins(index + 1, binding, new_prefix)
+
+    error = None
+    try:
+        for env in joins(0, {}, False):
+            if any(any(_join_row(args, row, env) is not None for _, row in matching_rows(target, args, env))
+                   for target, args in neg):
+                continue
+            if not all(evaluate(g, snapshot, env=env, condition=True, checker=worker) for g in guards):
+                continue
+            row = tuple(env[val] if kind == "rule" else val for kind, _, val in head)
+            key = _row_key(row)
+            candidates.setdefault(key, row)
+    except ProgramError as fault:
+        # Earlier successful bindings still contribute to the charged prefix.
+        error = fault
+    return name, worker.steps, sorted(candidates.items(), key=lambda item: _value_text(item[1])), error
+
+
+def _observation(checker, world):
+    # Materialization replaces derived dictionaries on the outer mapping.
+    # Keep the original EDB separately so a new observation pays its own charges.
+    if checker.base_rows is None:
+        rows = _base_relations(checker, world)
+        checker.base_rows = rows.copy()
+        return rows
+    return checker.base_rows.copy()
+
+
+def _relations(checker, world, line):
+    if checker.snapshot is None:
+        checker.snapshot = _observation(checker, world)
+        checker.materialized = False
+    rows = checker.snapshot
+    if checker.materialized:
+        return rows
+    def charge_prefix(steps):
+        remaining = checker.limits["steps"] - world.usage["steps"]
+        try:
+            _charge(world, checker.limits, "steps", min(steps, remaining + 1))
+        except LimitError as error:
+            stmt = checker.current_statement
+            if stmt is not None:
+                for attr, val in _position(checker.source, stmt).items():
+                    setattr(error, attr, val)
+            raise
+
+    snapshot = None
+    compute = checker.executor.map if checker.executor is not None else map
+    for clauses in checker.plan:
+        # Keep the stratum private until its fixpoint succeeds.
+        heads = {clause[0] for clause in clauses}
+        layer = {**rows, **{name: rows[name].copy() for name in heads}}
+        if snapshot is None and any(clause[-1] for clause in clauses):
+            snapshot = _worker_snapshot(checker, world)
+        additions = None
+        while True:
+            remaining = checker.limits["steps"] - world.usage["steps"]
+            context = checker.funcs, checker.ctors, remaining, additions
+            results = compute(_clause_candidates, clauses, repeat(layer), repeat(snapshot),
+                              repeat(context))
+            pending = {name: {} for name in heads}
+            for name, steps, candidates, fault in results:
+                charge_prefix(steps)
+                for key, row in candidates:
+                    if key in layer[name] or key in pending[name]:
+                        continue
+                    charge_prefix(1)
+                    pending[name][key] = row
+                if fault is not None:
+                    raise fault
+            if not any(pending.values()):
+                break
+            additions = pending
+            for name, new_rows in additions.items():
+                layer[name].update(new_rows)
+        for name in heads:
+            rows[name] = layer[name]
+    checker.materialized = True
+    return rows
+
+
 class _Checker:
-    def __init__(self, statements, source, namespaces=None, limits=None):
+    executor = None
+    unit_batch_size = 32
+
+    def __init__(self, statements, source, namespaces=None, limits=None, *, inherited_rules=None):
         self.limits = DEFAULT_LIMITS.copy()
         if limits is not None:
             if not isinstance(limits, dict):
@@ -1079,7 +2191,7 @@ class _Checker:
         self.module = None
         self.actors = set()
         self.pending_sources = set()
-        self.rules = {}
+        self.rules = dict(inherited_rules or {})
         self.gate_may_change = False
         self.gate = None
         self.economy = {kind: {} for kind in _ECONOMY}
@@ -1090,6 +2202,8 @@ class _Checker:
         self.active_proposals = {}
         self.snapshots = {}
         self.patch_ids = set()
+        self.continuations = []
+        self.flow_inputs = {} if _needs_signature_checks(statements) else None
         for stmt in statements:
             if stmt.kind == "actor":
                 self.actors.add(stmt.args[0])
@@ -1112,15 +2226,100 @@ class _Checker:
                 for child in _walk_body(body):
                     if child.kind in (*_DECLARATIONS, "setup", "amend"):
                         raise TypeError(f"line {child.line}: {child.kind} is not allowed inside handler")
+        self.funcs = {}
         self.procs = {}
+        registered_rules = set(inherited_rules or {})
         self.expanding = []
         for stmt in statements:
+            name = stmt.args[0] if stmt.kind in ("rule", "func", "proc") else None
+            if name in self.funcs:
+                raise TypeError(f"line {stmt.line}: repeated {stmt.kind} {name}")
+            if stmt.kind == "rule":
+                registered_rules.add(name)
+            if stmt.kind == "func":
+                if name in self.procs or name in registered_rules:
+                    raise TypeError(f"line {stmt.line}: repeated func {name}")
+                self.funcs[name] = stmt
             if stmt.kind == "proc":
-                name = stmt.args[0]
                 if name in self.rules or name in self.procs:
                     raise TypeError(f"line {stmt.line}: repeated proc {name}")
                 self.procs[name] = stmt
+        self._classify_types(statements, inherited_rules)
+        self.derived = {s.args[0]: s for s in statements if s.kind == "rule" and len(s.args) == 3}
+        self.columns = dict(_EDB)
+        self.columns.update({name: tuple(t for _, t in fields) for name, (_, fields) in self.ctors.items()})
+        self.columns.update({name: [None] * len(stmt.args[2][0][0][3]) for name, stmt in self.derived.items()})
+        self.uses_relations = False
+        for stmt in _walk_body(statements):
+            try:
+                if any(_is_query(node, self.columns) for expr in _statement_expressions(stmt)
+                       for node in _walk_expr(expr)):
+                    self.uses_relations = True
+                    break
+            except RecursionError as exc:
+                raise ProgramError("expression too deeply nested", **_position(source, stmt)) from exc
+        self.base_rows = None
+        self.worker_snapshot = None
+        self.snapshot = None
+        self.materialized = False
+        self.current_statement = None
+        self.depth = self.tick_depth = 0
+        self.prepare_rendering(statements)
         self._classify_procs()
+        self._classify_funcs()
+        self.plan = _compile_rules(self)
+
+    def _classify_types(self, statements, inherited_rules):
+        self.types = {}
+        self.ctors = {}
+        names = set(inherited_rules or {})
+        callable_names = set(inherited_rules or {})
+        for stmt in statements:
+            if stmt.kind not in ("type", "func", "proc", "actor", "rule", "world", "recipe"):
+                continue
+            name = stmt.args[0]
+            if stmt.kind == "type":
+                if name in names or name in _SCALARS:
+                    raise TypeError(f"line {stmt.line}: repeated-type: {name}")
+                self.types[name] = stmt
+                for ctor, fields in stmt.args[1]:
+                    if ctor in self.ctors or ctor in callable_names:
+                        raise TypeError(f"line {stmt.line}: repeated-constructor: {ctor}")
+                    self.ctors[ctor] = name, fields
+                    if len(dict(fields)) != len(fields):
+                        raise TypeError(f"line {stmt.line}: repeated-field: {ctor}")
+            elif name in self.types or stmt.kind in ("proc", "func", "rule") and name in self.ctors:
+                raise TypeError(f"line {stmt.line}: repeated {stmt.kind} {name}")
+            names.add(name)
+            if stmt.kind in ("rule", "proc", "func"):
+                callable_names.add(name)
+        for stmt in statements:
+            if stmt.kind not in ("type", "func", "proc"):
+                continue
+            owner = self.namespaces.declarations[stmt.kind, stmt.args[0]][0] if self.namespaces else None
+            with self.in_module(owner), _diagnostics(self.source, (stmt,)):
+                if stmt.kind == "type":
+                    annotations = [t for _, fields in stmt.args[1] for _, t in fields]
+                else:
+                    annotations = [t for _, t in stmt.args[1]]
+                    if stmt.kind == "func":
+                        annotations.append(stmt.args[2])
+                for annotation in annotations:
+                    t = annotation[5:-1] if annotation.startswith("list[") else annotation
+                    if t not in _SCALARS:
+                        if t not in self.types:
+                            detail = t if stmt.kind == "type" else f"{t} (invalid parameter type: {t})"
+                            raise TypeError(f"line {stmt.line}: unknown-type: {detail}")
+                        self.require_visible("type", t, stmt.line)
+
+    def prepare_rendering(self, statements):
+        for stmt in _walk_body(statements):
+            for expr in _statement_expressions(stmt):
+                for node in _walk_expr(expr):
+                    if node[0] == "construct" and node[2] in self.ctors:
+                        order = tuple(k for k, _ in self.ctors[node[2]][1])
+                        if set(order) == dict(node[3]).keys():
+                            node[3].order = order
 
     def declare_economy(self, statements, *, amend=False):
         seen = set()
@@ -1174,21 +2373,76 @@ class _Checker:
         return name in self.rules and (self.namespaces is None or
                                        self.namespaces.hidden_owner(self.module, "rule", name) is None)
 
+    def resolve_func(self, name, line):
+        self.require_visible("func", name, line)
+        if name not in self.funcs:
+            code = "not-a-func" if name in self.procs else "unknown-func"
+            raise TypeError(f"line {line}: {code}: {name}")
+        return self.funcs[name].args
+
+    def _classify_funcs(self):
+        edges = {}
+        for name, stmt in self.funcs.items():
+            targets = []
+            for node in _walk_expr(stmt.args[-1]):
+                if node[0] in ("apply", "map", "filter", "fold"):
+                    target = node[2] if node[0] == "apply" else node[-1]
+                    if target in self.funcs:
+                        targets.append(target)
+            edges[name] = targets
+        visiting, done = set(), set()
+
+        def visit(name):
+            if name in visiting:
+                raise TypeError(f"line {self.funcs[name].line}: recursive-func: {name}")
+            if name not in done:
+                visiting.add(name)
+                for target in edges[name]:
+                    visit(target)
+                visiting.remove(name)
+                done.add(name)
+
+        for name in edges:
+            visit(name)
+
+        for name, stmt in self.funcs.items():
+            _, params, result, body = stmt.args
+            owner = self.namespaces.declarations["func", name][0] if self.namespaces else None
+            with self.in_module(owner), _diagnostics(self.source, (stmt,)):
+                self.bindings = ChainMap()
+                for param, annotation in params:
+                    if param in self.bindings or self.visible_rule(param):
+                        raise TypeError(f"line {stmt.line}: repeated-binding: {param}")
+                    self.bindings[param] = annotation
+
+                def pure(node):
+                    kind, line = node[:2]
+                    if kind in ("count", "rng", "origin", "status", "call", "listof") or _is_query(node, self.columns):
+                        raise TypeError(f"line {line}: impure-func: {name} uses {kind}")
+                    return self._expr_type(node, pure)
+
+                actual = pure(body)
+                if not _matches(result, actual):
+                    raise TypeError(f"line {stmt.line}: type-mismatch: {name} returns {result}, got {actual}")
+        self.bindings = ChainMap()
+
     def _classify_procs(self):
         edges = {}
-        self.author_effects = set()
-        self.forges = set()
+        effects = {}
         for name, proc in self.procs.items():
             edges[name] = []
+            effects[name] = set()
             for stmt in _walk_body(proc.args[-1]):
+                if stmt.kind == "type":
+                    raise TypeError(f"line {stmt.line}: type is not allowed inside proc")
                 if (stmt.kind == "call" and stmt.args[0] in self.procs
                         and (self.namespaces is None or self.namespaces.hidden_owner(
                             self.proc_owner(name), "proc", stmt.args[0]) is None)):
                     edges[name].append(stmt.args[0])
-                if stmt.kind in ("author", "invent", "narrate"):
-                    self.author_effects.add(name)
-                if stmt.kind in ("forge", "transfer", "discard", "draw"):
-                    self.forges.add(name)
+                if stmt.kind in _EFFECT_BY_KIND:
+                    effects[name].add(_EFFECT_BY_KIND[stmt.kind])
+                if any(_draws_rng(expr, self.columns) for expr in _statement_expressions(stmt)):
+                    effects[name].add("rng")
 
         visiting, done = set(), set()
 
@@ -1200,29 +2454,46 @@ class _Checker:
             visiting.add(name)
             for target in edges[name]:
                 visit(target)
-                if self.procs[target].args[2] or target in self.author_effects:
-                    self.author_effects.add(name)
-                if target in self.forges:
-                    self.forges.add(name)
+                effects[name].update(effects[target])
+                if self.procs[target].args[2]:
+                    effects[name].add("author")
             visiting.remove(name)
             done.add(name)
 
         for name in self.procs:
             visit(name)
+        self.author_effects = {name for name, atoms in effects.items()
+                               if "author" in atoms or self.procs[name].args[2]}
+        self.forges = {name for name, atoms in effects.items() if "forge" in atoms}
         for name, proc in self.procs.items():
+            source = self.namespaces.sources[self.proc_owner(name)] if self.namespaces else self.source
+            with _diagnostics(source, (proc,)):
+                self._check_effect_declaration(proc, effects[name], edges[name])
+
+    def _check_effect_declaration(self, proc, inferred, targets):
+        name = proc.args[0]
+        declared = None
+        if len(proc.args) == 5:
             if proc.args[2]:
-                for stmt in proc.args[-1]:
-                    if stmt.kind not in ("narrate", "invent", "call"):
+                raise TypeError(f"line {proc.line}: repeated-effect-declaration: {name}")
+            declared = _validated_names(proc.args[3], _EFFECTS, "effect", proc.line)
+        if name in self.author_effects and (proc.args[2] or (declared and "author" in declared)):
+            for stmt in proc.args[-1]:
+                if stmt.kind not in ("narrate", "invent", "call"):
+                    raise TypeError(f"line {stmt.line}: runtime-effect-in-author: "
+                                    f"{stmt.kind} is not allowed in author proc {name}")
+                if stmt.kind == "call":
+                    if stmt.args[0] in targets and stmt.args[0] not in self.author_effects:
                         raise TypeError(f"line {stmt.line}: runtime-effect-in-author: "
-                                        f"{stmt.kind} is not allowed in author proc {name}")
-                    if stmt.kind == "call":
-                        target = self.procs.get(stmt.args[0])
-                        if target and stmt.args[0] in edges[name] and not target.args[2]:
-                            raise TypeError(f"line {stmt.line}: runtime-effect-in-author: "
-                                            f"proc {stmt.args[0]} is not an author procedure")
-            elif name in self.author_effects:
-                raise TypeError(f"line {proc.line}: author-effect-in-runtime: "
-                                f"proc {name} uses author effects but is not declared author")
+                                        f"proc {stmt.args[0]} is not an author procedure")
+        elif name in self.author_effects:
+            raise TypeError(f"line {proc.line}: author-effect-in-runtime: "
+                            f"proc {name} uses author effects but is not declared author")
+
+        if declared is not None and inferred - declared:
+            missing = min(inferred - declared)
+            raise TypeError(f"line {proc.line}: undeclared-effect: proc {name} "
+                            f"uses {missing} but does not declare it")
 
     def check_call(self, stmt, inventory, proposals, context):
         name, exprs = stmt.args
@@ -1230,7 +2501,9 @@ class _Checker:
         self.require_visible("proc", name, stmt.line)
         if name not in self.procs:
             raise TypeError(prefix + f"unknown-proc: {name}")
-        _, params, author, body = self.procs[name].args
+        proc = self.procs[name]
+        params, body = proc.args[1], proc.args[-1]
+        author = name in self.author_effects
         if author and context != "author":
             raise TypeError(prefix + f"author-effect-in-runtime: proc {name} is an author procedure")
         if not author and context == "author":
@@ -1250,7 +2523,7 @@ class _Checker:
         if name in self.expanding:
             raise TypeError(prefix + f"recursive-proc: {name}")
         for child in _walk_body(body):
-            if child.kind in ("world", "actor", "rule", "setup", "amend", "proc"):
+            if child.kind in ("world", "actor", "rule", "setup", "amend", "proc", "func", "type"):
                 raise TypeError(f"line {child.line}: {child.kind} is not allowed inside proc")
         parent, borrows = self.bindings, self.borrows
         self.bindings, self.borrows = ChainMap(bindings), {}
@@ -1268,13 +2541,97 @@ class _Checker:
         if self.actors and name not in self.actors:
             raise TypeError(f"line {stmt.line}: undeclared actor: {name}")
 
+    def pattern_key(self, pattern, target, bindings):
+        kind, line, value, *args = pattern
+        if kind == "rule":
+            if value == "_":
+                return None
+            if self.ctors.get(value) != (target, ()):
+                if value in bindings or self.visible_rule(value) or value in self.borrows or value in self.active_proposals:
+                    raise TypeError(f"line {line}: repeated-binding: {value}")
+                bindings[value] = target
+                return None
+        if kind in ("rule", "apply"):
+            if value not in self.ctors:
+                raise TypeError(f"line {line}: unknown-constructor: {value}")
+            name, fields = self.ctors[value]
+            self.require_visible("type", name, line)
+            if name != target:
+                raise TypeError(f"line {line}: type-mismatch: {value} expects {name}")
+            parts = args[0] if args else ()
+            if len(parts) != len(fields):
+                raise TypeError(f"line {line}: constructor-arity: {value}")
+            return value, tuple(self.pattern_key(p, t, bindings) for p, (_, t) in zip(parts, fields))
+        if kind != target:
+            raise TypeError(f"line {line}: type-mismatch: {value} expects {kind}")
+        return value, ()
+
+    def signature(self, target):
+        if target in self.types:
+            return {c: tuple(t for _, t in fields) for c, fields in self.types[target].args[1]}
+        return {True: (), False: ()} if target == "bool" else {}
+
+    def useful(self, matrix, row, types):
+        """Does row cover a value outside matrix? None is a wildcard column."""
+        if not row or not matrix:
+            return not matrix
+        if any(all(column is None for column in r) for r in matrix):
+            return False
+        head, *tail = row
+        signature = self.signature(types[0])
+        present = {r[0][0] for r in matrix if r[0] is not None}
+        if head is None and not (signature and signature.keys() <= present):
+            default = [r[1:] for r in matrix if r[0] is None]
+            return self.useful(default, tail, types[1:])
+        heads = signature if head is None else (head[0],)
+        for tag in heads:
+            columns = signature.get(tag, ())
+            wild = (None,) * len(columns)
+            specialized = [(wild if r[0] is None else r[0][1]) + r[1:] for r in matrix
+                           if r[0] is None or r[0][0] == tag]
+            parts = wild if head is None else head[1]
+            if self.useful(specialized, (*parts, *tail), (*columns, *types[1:])):
+                return True
+        return False
+
+    def match_type(self, subject, arms, child_type, line):
+        target = child_type(subject)
+        matrix = []
+        result = None
+        for index, (pattern, expr) in enumerate(arms, 1):
+            bindings = {}
+            row = (self.pattern_key(pattern, target, bindings),)
+            if not self.useful(matrix, row, (target,)):
+                raise TypeError(f"line {pattern[1]}: redundant-arm: {index}")
+            matrix.append(row)
+            parent = self.bindings
+            self.bindings = parent.new_child(bindings)
+            try:
+                actual = child_type(expr)
+            finally:
+                self.bindings = parent
+            self.closed_names.update(bindings)
+            if result is None or _matches(actual, result):
+                result = actual
+            elif not _matches(result, actual):
+                raise TypeError(f"line {expr[1]}: type-mismatch: expected {result}, got {actual}")
+        if self.useful(matrix, (None,), (target,)):
+            missing = target
+            if target in self.types:
+                missing = next(tag for tag, fields in self.signature(target).items()
+                               if self.useful(matrix, ((tag, (None,) * len(fields)),), (target,)))
+            raise TypeError(f"line {line}: non-exhaustive-match: {missing}")
+        return result
+
     def check_condition(self, node):
         if self._condition_type(node) != "bool":
             raise TypeError(f"line {node[1]}: non-bool-condition: if requires bool")
 
     def _condition_type(self, node):
+        if node[0] == "match":
+            raise TypeError(f"line {node[1]}: condition-match: match")
         kind, line, value, *_ = node
-        if kind == "call":
+        if kind == "call" and value not in self.columns:
             raise TypeError(f"line {line}: condition-claim: {value}")
         if (kind == "rule" and value not in self.borrows and value not in self.bindings
                 and value not in self.closed_names and (value in self.rules or value in self.closed_borrows)):
@@ -1288,6 +2645,86 @@ class _Checker:
     def _expr_type(self, node, child_type, top=False):
         kind, line, value, *args = node
         mismatch = f"line {line}: type-mismatch: "
+        if _is_query(node, self.columns):
+            value = _call_name(node)
+            cols = _columns(self, value, line)
+            if kind == "listof":
+                if len(cols) != 1:
+                    raise TypeError(f"line {line}: rule-arity: {value}")
+                return f"list[{cols[0]}]"
+            operands = _operands(node)
+            if len(cols) != len(operands):
+                raise TypeError(f"line {line}: rule-arity: {value}")
+            for expected, operand in zip(cols, operands):
+                if not _matches(expected, child_type(operand)):
+                    raise TypeError(mismatch + value)
+            return "bool"
+        if kind == "construct":
+            if value not in self.ctors:
+                raise TypeError(f"line {line}: unknown-constructor: {value}")
+            name, fields = self.ctors[value]
+            self.require_visible("type", name, line)
+            supplied = {}
+            expected = dict(fields)
+            for key, expr in args[0]:
+                if key in supplied:
+                    raise TypeError(f"line {line}: repeated-field: {key}")
+                if key not in expected:
+                    raise TypeError(f"line {line}: unknown-field: {key}")
+                if not _matches(expected[key], child_type(expr)):
+                    raise TypeError(mismatch + key)
+                supplied[key] = expr
+            for key in expected:
+                if key not in supplied:
+                    raise TypeError(f"line {line}: missing-field: {key}")
+            return name
+        if kind == "field":
+            target = child_type(value)
+            variants = self.types[target].args[1] if target in self.types else ()
+            types = {dict(fields).get(args[0]) for _, fields in variants}
+            if len(types) != 1 or None in types:
+                raise TypeError(f"line {line}: unknown-field: {args[0]}")
+            return types.pop()
+        if kind == "match":
+            return self.match_type(value, args[0], child_type, line)
+        if kind == "apply":
+            _, params, result, _ = self.resolve_func(value, line)
+            if len(params) != len(args[0]):
+                raise TypeError(f"line {line}: arity-mismatch: func {value} expects "
+                                f"{len(params)} argument(s), got {len(args[0])}")
+            for (param, expected), expr in zip(params, args[0]):
+                actual = child_type(expr)
+                if not _matches(expected, actual):
+                    raise TypeError(mismatch + f"{param} expects {expected}, got {actual}")
+            return result
+        if kind in ("map", "filter", "fold", "sum", "max"):
+            items = child_type(value)
+            if not items.startswith("list["):
+                raise TypeError(mismatch + f"{kind} expects a list, got {items}")
+            if kind in ("sum", "max"):
+                if not _matches("list[int]", items):
+                    raise TypeError(mismatch + f"{kind} expects list[int], got {items}")
+                if kind == "max" and value[0] == "list" and not value[2]:
+                    raise TypeError(f"line {line}: empty-max: max of empty list")
+                return "int"
+            _, params, result, _ = self.resolve_func(args[-1], line)
+            types = [annotation for _, annotation in params]
+            arity = 2 if kind == "fold" else 1
+            if (len(types) != arity or types[-1].startswith("list[")
+                    or not _matches(f"list[{types[-1]}]", items)):
+                raise TypeError(mismatch + f"{kind} expects {arity} parameter(s) ending in the element type")
+            if kind == "fold":
+                init = child_type(args[0])
+                if not _matches(types[0], init) or result != types[0]:
+                    raise TypeError(mismatch + "fold expects (accumulator, element) -> accumulator")
+                return result
+            if kind == "filter":
+                if result != "bool":
+                    raise TypeError(mismatch + "filter expects a bool predicate")
+                return items
+            if result.startswith("list["):
+                raise TypeError(mismatch + "map expects a scalar result")
+            return f"list[{result}]"
         if kind == "status":
             if value not in self.active_proposals:
                 raise TypeError(f"line {line}: unknown-proposal: {value}")
@@ -1298,9 +2735,9 @@ class _Checker:
             return "str"
         if kind == "list":
             types = {child_type(item) for item in value}
-            if len(types) > 1 or types.difference(_SCALARS):
+            if len(types) > 1 or types.difference(_SCALARS, self.types):
                 raise TypeError(mismatch + "list elements must share a scalar type")
-            return f"list[{next(iter(types), 'never')}]"
+            return f"list[{next(iter(types))}]" if types else _EMPTY_LIST
         if kind in ("len", "index"):
             target = child_type(value)
             if not target.startswith("list["):
@@ -1327,6 +2764,12 @@ class _Checker:
                 return "int"
             if value in self.bindings:
                 return self.bindings[value]
+            if value in self.ctors:
+                name, fields = self.ctors[value]
+                self.require_visible("type", name, line)
+                if fields:
+                    raise TypeError(f"line {line}: constructor-arity: {value}")
+                return name
             self.require_visible("rule", value, line)
             if value in self.closed_names:
                 raise TypeError(f"line {line}: scope-escape: {value}")
@@ -1357,9 +2800,9 @@ class _Checker:
             return required
         right = child_type(args[1])
         if value in ("+", "==", "!=") and left.startswith("list[") and right.startswith("list["):
-            if left == right or "list[never]" in (left, right):
+            if left == right or _EMPTY_LIST in (left, right):
                 if value == "+":
-                    return right if left == "list[never]" else left
+                    return right if left == _EMPTY_LIST else left
                 return "bool"
         if left != right:
             raise TypeError(mismatch + f"{value} received {left} and {right}")
@@ -1383,11 +2826,31 @@ class _Checker:
             self.closed_names.update(self.bindings.maps[0])
             self.bindings = parent
 
-    def check(self, statements, inventory, proposals, context):
+    def check_opposition(self, stmt):
+        with _diagnostics(self.source, (stmt,)):
+            for expr in stmt.args:
+                if any(n[0] in ("construct", "field", "match") or n[0] == "rule" and n[2] in self.ctors
+                       for n in _walk_expr(expr)):
+                    self.expr_type(expr, top=True)
+
+    def check(self, statements, inventory, proposals, context, *, oppositions=()):
+        pending = iter(oppositions)
+        opposition = next(pending, None)
         self.active_proposals = proposals
         for index, stmt in enumerate(statements):
+            while opposition and opposition.start < stmt.start:
+                self.check_opposition(opposition)
+                opposition = next(pending, None)
             with _diagnostics(self.source, (stmt,)):
+                if self.flow_inputs is not None:
+                    self.flow_inputs[id(stmt)] = (ChainMap(*(m.copy() for m in self.bindings.maps)),
+                                                  self.borrows.copy(), context,
+                                                  inventory.copy() if inventory is not None else None,
+                                                  proposals.copy())
                 inventory = self._check_statement(stmt, index, inventory, proposals, context)
+        while opposition:
+            self.check_opposition(opposition)
+            opposition = next(pending, None)
         return inventory
 
     def _check_statement(self, stmt, index, inventory, proposals, context):
@@ -1409,6 +2872,12 @@ class _Checker:
                 raise TypeError(prefix + "runtime-effect-in-author: emit")
             elif kind != "narrate":
                 raise TypeError(prefix + f"author block allows only author effects: {kind}")
+        elif kind == "type":
+            if self.types.get(args[0]) is not stmt:
+                raise TypeError(prefix + "type declaration is only allowed at top level")
+        elif kind == "func":
+            if self.funcs.get(args[0]) is not stmt:
+                raise TypeError(prefix + "func declaration is only allowed at top level")
         elif kind == "proc":
             if context != "program" or len(self.bindings.maps) > 1:
                 raise TypeError(prefix + "proc declaration is only allowed at top level")
@@ -1578,6 +3047,30 @@ class _Checker:
         return inventory
 
 
+def _program_capabilities(namespaces):
+    inferred = set()
+    declaration = None
+    for body in namespaces.ordered.values():
+        for stmt in _walk_body(body):
+            if stmt.kind == "requires":
+                if declaration is not None:
+                    raise TypeError("repeated-requires: only one requires declaration is allowed",
+                                    **_position(namespaces.sources[None], stmt))
+                declaration = stmt
+            elif stmt.kind in ("author", "invent", "narrate") or (stmt.kind == "proc" and stmt.args[2]):
+                inferred.add("generation")
+            elif stmt.kind in ("promote", "revive", "retract", "amend"):
+                proofs = stmt.args[4] if stmt.kind == "amend" else stmt.args[2]
+                inferred.update(_PROOF_CAPABILITY[kind] for kind, _ in proofs if kind in _PROOF_CAPABILITY)
+    if declaration is None:
+        return inferred, None
+    declared = _validated_names(declaration.args[0], _CAPABILITIES, "capability", declaration.line)
+    if inferred - declared:
+        raise TypeError(f"line {declaration.line}: undeclared-capability: "
+                        f"{min(inferred - declared)} is used but not declared in requires")
+    return declared, declaration
+
+
 def _checked_program(source, modules=None, *, world=None, limits=None):
     statements = Parser(source).parse()
     namespaces = _Modules(source, statements, modules)
@@ -1586,8 +3079,11 @@ def _checked_program(source, modules=None, *, world=None, limits=None):
         inventory = world.inventory.copy()
         proposals = {pid: proposal.status == "promoted" for pid, proposal in world.proposals.items()}
     with _diagnostics(source, statements):
-        declarations = [stmt for body in namespaces.ordered.values() for stmt in body]
+        declarations = [stmt for body in namespaces.ordered.values() for stmt in _declaration_candidates(body)]
         checker = _Checker(declarations, source, namespaces, limits)
+        for owner, stmt in namespaces.opposition_statements:
+            checker.prepare_rendering((stmt,))
+            namespaces.declare_opposition(stmt, namespaces.sources[owner])
         if world is not None:
             checker.gate = world.gate
             for stmt in declarations:
@@ -1595,9 +3091,10 @@ def _checked_program(source, modules=None, *, world=None, limits=None):
                     raise TypeError(f"line {stmt.line}: declaration-in-amend: changing gate requires L1")
             checker.economy = {"recipe": world.recipes.copy(), "worth": world.worth.copy(),
                                "source": {m: v["budget"] for m, v in world.sources.items()}}
+        checker.capabilities, checker.requires = _program_capabilities(namespaces)
         checker.declare_economy(declarations)
         for owner, body in namespaces.ordered.items():
-            executable = [s for s in body if s.kind not in (*_LAWS, "limits")]
+            executable = [s for s in body if s.kind not in (*_LAWS, "limits", "requires")]
             # Handler declarations may precede the initial setup.
             first = next((i for i, s in enumerate(executable) if s.kind != "on"), None)
             if first and executable[first].kind == "setup":
@@ -1608,12 +3105,46 @@ def _checked_program(source, modules=None, *, world=None, limits=None):
                     for child in _walk_body(stmt.args[-1]):
                         if child.kind in _LAWS:
                             raise TypeError(f"line {child.line}: {child.kind} is only allowed at top level")
+        # Classify the resolved declarations before flow checking. If their
+        # form is invalid, preserve any more specific existing flow diagnostic.
+        classification_error = None
+        try:
+            checker.definition_hashes, checker.definition_records = _classify_definitions(declarations)
+        except (ProgramError, json.JSONDecodeError) as error:
+            classification_error = error
         if world is not None:
             checker.patch_ids.update(world.patches)
         for owner, body in namespaces.ordered.items():
             with checker.in_module(owner):
-                inventory = checker.check(body, inventory, proposals, "program")
+                oppositions = (op for module, op in namespaces.opposition_statements if module == owner)
+                inventory = checker.check(body, inventory, proposals, "program", oppositions=oppositions)
+        if classification_error is not None:
+            raise classification_error
     return statements, checker
+
+
+def required_capabilities(source, modules=None):
+    """Return the resolved program’s declared or inferred capabilities in name order."""
+    _, checker = _checked_program(source, modules)
+    return tuple(sorted(checker.capabilities))
+
+
+def _authorize(checker, grants):
+    if grants is None:
+        return
+    granted = set(grants)
+    if granted - _CAPABILITIES:
+        raise ProgramError(f"unknown-capability: {min(granted - _CAPABILITIES)}")
+    missing = checker.capabilities - granted
+    if missing:
+        position = _position(checker.source, checker.requires) if checker.requires else {}
+        raise CapabilityError("missing-capability: " + ", ".join(sorted(missing)), **position)
+
+
+def definition_hashes(source, modules=None):
+    """Return content addresses for the resolved, type-checked program."""
+    _, checker = _checked_program(source, modules)
+    return checker.definition_hashes
 
 
 def typecheck(source, modules=None, *, limits=None):
@@ -1626,9 +3157,10 @@ def _call_body(stmt, checker, world, borrows, env):
     name, exprs = stmt.args
     if name not in checker.procs:
         raise ProgramError(f"line {stmt.line}: unknown-proc: {name}")
-    _, params, _, body = checker.procs[name].args
-    return body, {param: evaluate(expr, world, borrows, env)
-                  for (param, _), expr in zip(params, exprs)}
+    proc = checker.procs[name]
+    params, body = proc.args[1], proc.args[-1]
+    values = _evaluate_group(exprs, world, borrows, env, False, checker)
+    return body, {param: value for (param, _), value in zip(params, values)}
 
 
 def _execute_author(child, world, provider, env, checker):
@@ -1647,7 +3179,7 @@ def _execute_author(child, world, provider, env, checker):
         if pid in world.proposals:
             raise ProgramError(f"line {child.line}: repeated proposal {pid}")
         seed_rendered = render_expr(expr)
-        seed_value = evaluate(expr, world, env=env)
+        seed_value = evaluate(expr, world, env=env, checker=checker)
         proposal = Proposal(seed_rendered, actor, child.line, value=seed_value,
                             origin="author", generated=True, provider=provider.name)
         try:
@@ -1659,6 +3191,7 @@ def _execute_author(child, world, provider, env, checker):
             proposal.reasons.append(str(error))
             entry["error"] = error
         world.proposals[pid] = proposal
+        checker.base_rows = None
         entry["generated"] = pid
     else:
         raise ProgramError(f"line {child.line}: author block allows only author effects: {child.kind}")
@@ -1674,15 +3207,32 @@ def _execute(statements, world, events, witnesses, backing, numbered_instances, 
         borrows = {}
     for index, stmt in enumerate(statements):
         with _diagnostics(checker.source, (stmt,)):
-            _execute_statement(stmt, index, world, events, witnesses, backing, numbered_instances,
-                               checker, provider, borrows, env, author)
+            if checker.flow_inputs is not None:
+                checker.continuations.append((statements, index + 1, env))
+            checker.worker_snapshot = None
+            if checker.depth == 0:
+                checker.snapshot = None
+                if checker.uses_relations and stmt.kind in ("call", "if", "view", "repeat", "author"):
+                    checker.snapshot = _observation(checker, world)
+                    checker.materialized = False
+            checker.depth += 1
+            previous_statement = checker.current_statement
+            checker.current_statement = stmt
+            try:
+                _execute_statement(stmt, index, world, events, witnesses, backing, numbered_instances,
+                                   checker, provider, borrows, env, author)
+            finally:
+                checker.depth -= 1
+                checker.current_statement = previous_statement
+                if checker.flow_inputs is not None:
+                    checker.continuations.pop()
 
 
 def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_instances,
                        checker, provider, borrows, env, author):
     if stmt.kind == "repeat":
         expr, body = stmt.args
-        count = evaluate(expr, world, borrows, env, condition=True)
+        count = evaluate(expr, world, borrows, env, condition=True, checker=checker)
         if type(count) is not int:
             raise TypeError(f"line {stmt.line}: repeat-count: expected int")
         if count < 0:
@@ -1695,7 +3245,7 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
             if steps == world.usage["steps"]:
                 break
         return
-    if stmt.kind in ("limits", "version", "on"):
+    if stmt.kind in ("limits", "requires", "version", "on"):
         return
     _charge(world, checker.limits, "steps")
     line = stmt.line
@@ -1717,8 +3267,15 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
             scope = {**borrows, name: (holder, material)}
         else:
             body, = stmt.args
+            if checker.uses_relations and checker.tick_depth == 0:
+                checker.snapshot = _observation(checker, world)
+                checker.materialized = False
+            checker.tick_depth += 1
         _execute(body, world, events, witnesses, backing, numbered_instances, checker, provider, scope, env.copy())
         if stmt.kind == "tick":
+            checker.tick_depth -= 1
+            if checker.tick_depth == 0:
+                checker.snapshot = None
             world.tick_count += 1
             world.log.append({"line": line, "statement": "tick", "tick_count": world.tick_count})
             _deliver(world, events, witnesses, backing, numbered_instances, checker, provider)
@@ -1734,6 +3291,8 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
                 raise ProgramError(f"line {child.line}: setup accepts only hold declarations")
             actor, material, count = child.args
             world.inventory[actor, material] += count
+            if count:
+                checker.base_rows = None
             world.resource_provenance[actor, material] = {"source": "hold", "line": child.line}
             world.log.append({"line": child.line, "statement": child.raw})
         return
@@ -1748,7 +3307,7 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
         return
     if stmt.kind == "if":
         condition, then_body, else_body = stmt.args
-        result = evaluate(condition, world, borrows, env, condition=True)
+        result = evaluate(condition, world, borrows, env, condition=True, checker=checker)
         if type(result) is not bool:
             raise ProgramError(f"line {line}: non-bool-condition: if requires bool")
         entry.update(condition=render_expr(condition), branch="then" if result else "else")
@@ -1758,29 +3317,31 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
         return
     if stmt.kind == "let":
         name, expr = stmt.args
-        env[name] = evaluate(expr, world, borrows, env)
+        env[name] = evaluate(expr, world, borrows, env, checker=checker)
     elif stmt.kind == "propose":
         expr, actor, pid = stmt.args
         if pid in world.proposals:
             raise ProgramError(f"line {line}: repeated proposal {pid}")
-        world.proposals[pid] = Proposal(render_expr(expr), actor, line, value=evaluate(expr, world, borrows, env))
+        world.proposals[pid] = Proposal(render_expr(expr), actor, line, value=evaluate(expr, world, borrows, env, checker=checker))
+        checker.base_rows = None
     elif stmt.kind in ("promote", "revive", "retract"):
         action = stmt.kind
         pid, minimum, items = stmt.args
         proposal = world.proposals.get(pid)
         if proposal is None:
             raise ProgramError(f"line {line}: proposal unavailable: {pid}")
-        threshold = evaluate(minimum, world, borrows, env) if minimum is not None else (world.gate or 2)
+        threshold = evaluate(minimum, world, borrows, env, checker=checker) if minimum is not None else (world.gate or 2)
         threshold = max(threshold, world.gate or 2, 5 if pid in numbered_instances else 1)
         entry["threshold"] = threshold
         required_status = {"revive": ("quarantined", "retracted"), "promote": ("proposed",),
                            "retract": ("promoted",)}[action]
+        previous_status = proposal.status
         if proposal.status not in required_status:
             error = VerifyError("invalid-state:", pid, f"{action} not allowed from {proposal.status}")
         else:
             error, ids = verify(pid, proposal.actor, items, threshold, world,
                                 witnesses, events, backing or {}, limits=checker.limits,
-                                target_expression=proposal.expression)
+                                target_expression=proposal.expression, target_value=proposal.value)
             provenance = world.fact_provenance.get(pid, {})
             history = provenance.get("retractions", [])
             if not error and action == "revive" and history:
@@ -1816,6 +3377,8 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
                     "evidence": list(ids), "expression": proposal.expression,
                 }
                 entry["evidence"] = ids
+        if proposal.status != previous_status:
+            checker.base_rows = None
         if error:
             if minimum is not None and minimum[0] != "int" and error.code != "below-threshold:":
                 error = replace(error, detail=f"{error.detail} threshold={threshold}")
@@ -1833,6 +3396,8 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
         elif proposal.status in ("promoted", "retracted"):
             entry["error"] = VerifyError("invalid-state:", pid, f"quarantine not allowed from {proposal.status}")
         else:
+            if proposal.status != "quarantined":
+                checker.base_rows = None
             proposal.status = "quarantined"
             proposal.reasons.append(_decode(stmt.args[1]))
     elif stmt.kind == "hold":
@@ -1845,6 +3410,8 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
         for name, count in costs.items():
             if world.inventory[actor, name] < count:
                 raise ProgramError(f"line {line}: {actor} lacks {name} x{count}")
+        if costs != products:
+            checker.base_rows = None
         for name, count in costs.items():
             world.inventory[actor, name] -= count
         for name, count in products.items():
@@ -1874,6 +3441,8 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
                 world.inventory[key] += count
             else:
                 entry["discarded"] = {"actor": actor, "material": material, "count": count}
+        if count and (stmt.kind != "transfer" or actor != stmt.args[3]):
+            checker.base_rows = None
         world.resource_provenance[key] = record
     elif stmt.kind == "emit":
         entry["event"], = stmt.args
@@ -1897,8 +3466,15 @@ def _deliver(world, events, witnesses, backing, numbered_instances, checker, pro
                 batch, checker.queue = checker.queue, []
                 for name in batch:
                     if name in checker.handlers:
-                        _execute(checker.handlers[name], world, events, witnesses, backing,
-                                 numbered_instances, checker, provider, env=checker.program_env.copy())
+                        if checker.uses_relations and not checker.tick_depth:
+                            checker.snapshot = _observation(checker, world)
+                            checker.materialized = False
+                        checker.depth += 1
+                        try:
+                            _execute(checker.handlers[name], world, events, witnesses, backing,
+                                     numbered_instances, checker, provider, env=checker.program_env.copy())
+                        finally:
+                            checker.depth -= 1
     finally:
         checker.delivering = False
 
@@ -1907,13 +3483,57 @@ def _decode(literal):
     return json.loads(literal.replace("\r", r"\r").replace("\n", r"\n"))
 
 
-def _draws_rng(expr):
-    if expr[0] == "list":
-        return any(_draws_rng(item) for item in expr[2])
-    return expr[0] == "rng" or any(_draws_rng(child) for child in expr[2:] if isinstance(child, tuple))
+def _walk_expr(expr):
+    yield expr
+    if expr[0] == "construct":
+        children = [e for _, e in expr[3]]
+    elif expr[0] == "match":
+        children = [expr[2], *(e for _, e in expr[3])]
+    elif expr[0] in ("apply", "list"):
+        children = expr[-1]
+    else:
+        children = (child for child in expr[2:] if isinstance(child, tuple))
+    for child in children:
+        yield from _walk_expr(child)
 
 
-def _required_layer(body, procs):
+def _statement_expressions(stmt):
+    args = stmt.args
+    if stmt.kind == "func":
+        return args[-1:]
+    if stmt.kind in ("if", "repeat", "propose", "invent"):
+        return args[:1]
+    if stmt.kind == "let":
+        return args[1:]
+    if stmt.kind in ("promote", "revive", "retract") and args[1] is not None:
+        return args[1:2]
+    if stmt.kind == "call":
+        return args[1]
+    if stmt.kind == "opposes":
+        return args
+    return ()
+
+
+def _needs_signature_checks(statements):
+    """Keep flow inputs only when an amendment could invalidate typed consumers."""
+    if any(stmt.kind == "amend" and any(child.kind == "rule" for child in stmt.args[-1])
+           for stmt in _walk_body(statements)):
+        return True
+    if not any(stmt.kind == "amend" and any(s.kind in ("type", "func", "proc") for s in stmt.args[-1])
+               for stmt in _walk_body(statements)):
+        return False
+    for stmt in _walk_body(statements):
+        if stmt.kind == "type" or any(n[0] == "match" for expr in _statement_expressions(stmt)
+                                      for n in _walk_expr(expr)):
+            return True
+    return False
+
+
+def _draws_rng(expr, columns):
+    return "rng" not in columns and any(node[0] == "rng" for node in _walk_expr(expr))
+
+
+def _required_layer(body, procs, columns):
     required, cause = "L3", "log"
     pending = [body]
     visited = set()
@@ -1922,9 +3542,9 @@ def _required_layer(body, procs):
             kind = stmt.kind
             if kind in (*_DECLARATIONS, "opposes"):
                 return "L1", kind
-            if kind == "let" and _draws_rng(stmt.args[1]):
+            if kind == "let" and _draws_rng(stmt.args[1], columns):
                 required, cause = "L2", "rng"
-            if kind == "call" and any(_draws_rng(expr) for expr in stmt.args[1]):
+            if kind == "call" and any(_draws_rng(expr, columns) for expr in stmt.args[1]):
                 required, cause = "L2", "rng"
             if kind == "call" and stmt.args[0] in procs:
                 name = stmt.args[0]
@@ -1936,6 +3556,47 @@ def _required_layer(body, procs):
     return required, cause
 
 
+def _conforms(value, annotation, checker):
+    if annotation.startswith("list["):
+        return isinstance(value, list) and all(_conforms(v, annotation[5:-1], checker) for v in value)
+    if annotation in _SCALARS:
+        return type(value).__name__ == annotation
+    if not isinstance(value, ADT) or value.name != annotation:
+        return False
+    schema = checker.ctors.get(value.ctor)
+    return (schema is not None and schema[0] == annotation
+            and dict(value.fields).keys() == dict(schema[1]).keys()
+            and all(_conforms(value.get(k), t, checker) for k, t in schema[1]))
+
+
+def _check_type_replacement(checker, candidate):
+    """Recheck live consumers before a changed signature can invalidate a match."""
+    continuations = [*checker.continuations,
+                     *((body, 0, checker.program_env) for body in checker.handlers.values())]
+    for body, start, env in continuations:
+        remaining = body[start:]
+        if not remaining:
+            continue
+        scopes, borrows, context, inventory, proposals = checker.flow_inputs[id(remaining[0])]
+        probe = copy(candidate)
+        probe.bindings = ChainMap(*(m.copy() for m in scopes.maps))
+        probe.borrows = borrows.copy()
+        probe.closed_names = checker.closed_names.copy()
+        probe.closed_borrows = checker.closed_borrows.copy()
+        probe.pending_sources = checker.pending_sources.copy()
+        probe.patch_ids = set()
+        probe.snapshots = {}
+        probe.flow_inputs = None
+        for stmt in _walk_body(remaining):
+            for expr in _statement_expressions(stmt):
+                for kind, line, name, *_ in _walk_expr(expr):
+                    if kind == "rule" and name in env and name in scopes:
+                        if not _conforms(env[name], scopes[name], probe):
+                            raise TypeError(f"line {line}: type-mismatch: live binding {name} expects {scopes[name]}")
+        probe.check(remaining, inventory.copy() if inventory is not None else None,
+                    proposals.copy(), context)
+
+
 def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, checker, provider, borrows):
     context = events, witnesses, backing, numbered_instances, checker, provider, borrows
     line = stmt.line
@@ -1943,7 +3604,7 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
     header, body = stmt.args[-2:]
     if patch.id in world.patches:
         raise ProgramError(f"line {line}: repeated patch {patch.id}")
-    required, cause = _required_layer(body, checker.procs)
+    required, cause = _required_layer(body, checker.procs, checker.columns)
     if patch.layer == "L0":
         error = VerifyError("layer-violation:", patch.id, "L0 is not amendable from inside")
         error = replace(error, **_position(checker.source, stmt, stmt.start + len(header)))
@@ -1972,22 +3633,42 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
         try:
             patch_namespaces = copy(checker.namespaces)
             patch_namespaces.oppositions = deepcopy(checker.namespaces.oppositions)
-            additions = [child for child in body if child.kind in ("actor", "rule", "world", "proc")]
+            additions = [child for child in body if child.kind in ("actor", "rule", "world", "proc", "func", "type")]
             patch_namespaces.declarations = checker.namespaces.declarations.copy()
+            declared = set()
             for child in additions:
                 key = child.kind, child.args[0]
-                if key in patch_namespaces.declarations:
+                if child.kind == "type" and (key in declared or any(
+                    kind in ("world", "actor", "recipe", "proc", "rule", "func") and name == key[1]
+                    for kind, name in patch_namespaces.declarations
+                )):
+                    raise TypeError(f"line {child.line}: repeated-type: {key[1]}")
+                if key in declared or (key in patch_namespaces.declarations and child.kind not in ("proc", "rule", "func", "type")):
                     raise TypeError(f"line {child.line}: repeated {child.kind} {child.args[0]}")
+                declared.add(key)
                 patch_namespaces.declarations[key] = checker.module, child.exported
-            patch_checker = _Checker((*checker.procs.values(), *additions), checker.source, patch_namespaces)
+            retained = [proc for name, proc in checker.procs.items() if ("proc", name) not in declared]
+            retained.extend(func for name, func in checker.funcs.items() if ("func", name) not in declared)
+            retained.extend(stmt for name, stmt in checker.types.items() if ("type", name) not in declared)
+            retained_rules = {name: line for name, line in checker.rules.items() if ("rule", name) not in declared}
+            retained.extend(stmt for name, stmt in checker.derived.items() if name in retained_rules)
+            for definition in retained:
+                if definition.kind == "rule":
+                    retained_rules.pop(definition.args[0])
+            patch_checker = _Checker((*retained, *additions), checker.source, patch_namespaces,
+                                     inherited_rules=retained_rules)
+            patch_checker.uses_relations = checker.uses_relations or any(
+                _is_query(n, patch_checker.columns) for child in _walk_body(body)
+                for expr in _statement_expressions(child) for n in _walk_expr(expr))
+            patch_checker.executor = checker.executor
+            patch_checker.unit_batch_size = checker.unit_batch_size
+            patch_checker.depth = checker.depth
+            patch_checker.tick_depth = checker.tick_depth
+            patch_checker.prepare_rendering(body)
             patch_checker.handlers = checker.handlers
             patch_checker.queue = checker.queue.copy()
             patch_checker.program_env = checker.program_env
             patch_checker.module = checker.module
-            for child in additions:
-                if child.kind == "proc" and child.args[0] in checker.rules:
-                    raise TypeError(f"line {child.line}: repeated proc {child.args[0]}")
-            patch_checker.rules.update(checker.rules)
             patch_checker.actors.update(checker.actors)
             patch_checker.gate = checker.gate
             patch_checker.economy = deepcopy(checker.economy)
@@ -1996,48 +3677,99 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
                     raise TypeError(f"line {child.line}: hold-in-amend: {child.kind}")
             for child in body:
                 if child.kind == "opposes":
+                    patch_checker.prepare_rendering((child,))
                     patch_checker.namespaces.declare_opposition(child, checker.source)
             patch_checker.declare_economy(body, amend=True)
+            oppositions = [child for child in body if child.kind == "opposes"]
             body = tuple(child for child in body if child.kind not in (*_DECLARATIONS, "opposes"))
             patch_checker.limits = checker.limits
             with _diagnostics(checker.source, body):
                 patch_checker.check(body, world.inventory.copy(),
-                                    checker.snapshots[id(stmt)][1].copy(), "amend")
+                                    checker.snapshots[id(stmt)][1].copy(), "amend", oppositions=oppositions)
+            changed_types = any(s.kind == "type" and s.args[0] in checker.types
+                                and s.args != checker.types[s.args[0]].args for s in additions)
+            changed_signatures = any(
+                s.kind == "func" and s.args[0] in checker.funcs and s.args[1:3] != checker.funcs[s.args[0]].args[1:3]
+                or s.kind == "proc" and s.args[0] in checker.procs and s.args[1] != checker.procs[s.args[0]].args[1]
+                for s in additions
+            )
+            if checker.flow_inputs is not None and (changed_types or changed_signatures or checker.columns != patch_checker.columns):
+                _check_type_replacement(checker, patch_checker)
             trial = deepcopy(world)
-        except TypeError as error:
+        except ProgramError as error:
             patch.reasons.append(str(error))
         else:
             try:
                 with _diagnostics(checker.source, body):
                     _install_economy(trial, patch_checker)
+                    # Trial and installation start at the same observation boundary.
+                    # A tick already in progress retains its captured inputs.
+                    if checker.snapshot is not None:
+                        patch_checker.snapshot = deepcopy(checker.snapshot)
+                        patch_checker.materialized = checker.materialized
+                        for relation in patch_checker.columns:
+                            patch_checker.snapshot.setdefault(relation, {})
+                    elif patch_checker.uses_relations:
+                        patch_checker.snapshot = _base_relations(patch_checker, trial)
                     _execute(body, trial, events, witnesses, backing, numbered_instances,
                              patch_checker, provider, borrows)
             except (ProgramError, json.JSONDecodeError) as error:
                 patch.reasons.append(str(error))
             patch.reasons.extend(str(error) for error in trial.errors[len(world.errors):])
     if patch.reasons:
+        # A trial can reclassify shared function and procedure bodies.
+        if checker.types:
+            checker.prepare_rendering((*checker.funcs.values(), *checker.procs.values()))
         patch.status = "quarantined"
     else:
+        hashes, records = _classify_definitions(stmt.args[-1], checker.definition_records)
+        patch.definition_changes = tuple(
+            dict(kind=kind, name=name, before=checker.definition_hashes.get((kind, name)), after=digest)
+            for (kind, name), digest in hashes.items()
+        )
         world.snapshots[patch.id] = {name: deepcopy(getattr(world, name))
                                      for name in ("inventory", "proposals", "facts", "errors", "log",
                                                   "fact_provenance", "resource_provenance", "rng_state", "rng_log", "usage",
                                                   "sources", "worth", "recipes", "gate", "tick_count")}
+        checker.definition_hashes.update(hashes)
+        checker.definition_records = records
+        checker.uses_relations |= patch_checker.uses_relations
         checker.namespaces.declarations = patch_namespaces.declarations
         checker.namespaces.oppositions = patch_namespaces.oppositions
+        checker.funcs = patch_checker.funcs
+        checker.types, checker.ctors = patch_checker.types, patch_checker.ctors
+        if changed_types:
+            for statements, start, _ in checker.continuations:
+                checker.prepare_rendering(statements[start:])
+            for handler in checker.handlers.values():
+                checker.prepare_rendering(handler)
         checker.procs = patch_checker.procs
         checker.author_effects = patch_checker.author_effects
         checker.forges = patch_checker.forges
+        if checker.columns != patch_checker.columns or changed_types or world.recipes != patch_checker.economy["recipe"]:
+            checker.base_rows = None
+        checker.columns, checker.derived, checker.plan = patch_checker.columns, patch_checker.derived, patch_checker.plan
         checker.rules = patch_checker.rules
         checker.actors = patch_checker.actors
         checker.gate = patch_checker.gate
         checker.economy = patch_checker.economy
         _install_economy(world, checker)
+        if checker.uses_relations:
+            if checker.snapshot is None:
+                checker.snapshot = _observation(checker, world)
+                checker.materialized = False
+            else:
+                for relation in checker.columns:
+                    checker.snapshot.setdefault(relation, {})
         _execute(body, world, *context)
         patch.status = "promoted"
     world.patches[patch.id] = patch
     record = {"id": patch.id, "layer": patch.layer, "actor": patch.actor,
               "origin": patch.origin, "status": patch.status, "reasons": list(patch.reasons)}
-    world.patch_log.append(record)
+    if patch.status == "promoted":
+        world.patch_log.append(dict(record, definition_changes=patch.definition_changes))
+    else:
+        world.patch_log.append(record)
     world.log.append({"line": line, "statement": header, **record})
 
 
@@ -2049,28 +3781,39 @@ def _install_economy(world, checker):
         world.sources.setdefault(material, {"budget": budget, "drawn": 0})
 
 
-def _execute_program(world, checker, events, witnesses, backing, numbered_instances, provider):
+def _execute_program(world, checker, events, witnesses, backing, numbered_instances, provider,
+                     parallel, workers):
     _install_economy(world, checker)
     if provider is None:
         provider = MockProvider()
     context = (_normalize_registry(events), _normalize_registry(witnesses),
                _normalize_backing(backing), set(numbered_instances), checker, provider)
-    for owner, setup in checker.namespaces.setups:
-        with checker.in_module(owner):
-            _execute((setup,), world, *context)
-    _execute(checker.namespaces.ordered[None], world, *context, env=checker.program_env)
-    _deliver(world, *context)
+    execution = ThreadPoolExecutor(max_workers=workers) if parallel else nullcontext()
+    with execution as executor:
+        checker.executor = executor
+        if parallel and workers is not None:
+            checker.unit_batch_size = workers
+        for owner, setup in checker.namespaces.setups:
+            with checker.in_module(owner):
+                _execute((setup,), world, *context)
+        _execute(checker.namespaces.ordered[None], world, *context, env=checker.program_env)
+        _deliver(world, *context)
     return world
 
 
-def run(source, *, witnesses=(), events=(), backing=None, numbered_instances=(), provider=None, modules=None, limits=None):
+def run(source, *, witnesses=(), events=(), backing=None, numbered_instances=(), provider=None,
+        modules=None, limits=None, grants=None, parallel=False, workers=None):
     """backing maps a target to an attested source ID. Numbered IDs require five proofs."""
     _, checker = _checked_program(source, modules, limits=limits)
-    return _execute_program(World(), checker, events, witnesses, backing, numbered_instances, provider)
+    _authorize(checker, grants)
+    return _execute_program(World(), checker, events, witnesses, backing, numbered_instances, provider,
+                            parallel, workers)
 
 
 def resume(world, source, *, witnesses=(), events=(), backing=None, numbered_instances=(), provider=None,
-           modules=None, limits=None):
+           modules=None, limits=None, grants=None, parallel=False, workers=None):
     """Type-check and execute a fragment as a continuation of an existing world; mutates and returns world."""
     _, checker = _checked_program(source, modules, world=world, limits=limits)
-    return _execute_program(world, checker, events, witnesses, backing, numbered_instances, provider)
+    _authorize(checker, grants)
+    return _execute_program(world, checker, events, witnesses, backing, numbered_instances, provider,
+                            parallel, workers)

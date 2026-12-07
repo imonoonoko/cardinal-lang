@@ -183,7 +183,7 @@ certification; the tests and scenarios above are the evidence offered.*
 | `scenarios/*.cardl` | Example programs. Each one is also a conformance test |
 | `test_*.py`, `selftest.py` (repository root) | Test suite for the interpreter |
 | `run_scenarios.py` | Scenario runner used in the quick start above |
-| `docs/SPEC.md` | Language specification (v7.0, Japanese) |
+| `docs/SPEC.md` | Language specification (v8.0, Japanese) |
 | `docs/PHILOSOPHY.md` | The philosophy the specification answers to (Japanese) |
 
 ## Status
@@ -213,8 +213,10 @@ interest of not overselling, here is where they stand:
 - **Fact retraction and contradiction (S4, closed).** A promoted fact can
   be retracted through the same evidence gate (`retract`), with its history
   preserved, and author-declared `opposes` pairs cannot coexist as facts.
-  Detection is declaration-based: claims are strings, not structured
-  predicates, so semantic contradictions are not discovered automatically.
+  Detection is declaration-based: since v8.0 a claim can carry a
+  structured (typed) value, but detection still covers only declared
+  `opposes` pairs, so semantic contradictions are not discovered
+  automatically.
 
 What *is* in place and tested: the `propose → promote / quarantine → revive`
 state machine, the separation of author time and runtime (LLM effects are a
@@ -223,7 +225,7 @@ borrowed resources, deterministic seeded randomness, provenance readout
 (`origin of`), modules, procedures, execution limits, and a live-patch path
 that trial-runs a patch on a copy of the world and quarantines it on failure.
 
-The specification is at v7.0 and still moving. The interpreter is a
+The specification is at v8.0 and still moving. The interpreter is a
 Python reference implementation written for inspection and cross-checking,
 not for performance. Do not build anything load-bearing on Cardinal yet.
 

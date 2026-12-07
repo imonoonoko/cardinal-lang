@@ -63,7 +63,8 @@ _RECORDS = {
     Proposal: dict(expression=str, actor=str, line=int, status=str, evidence=tuple[str, ...],
                    reasons=list[str], value="proposal_value", origin=str, generated=bool, provider="optional"),
     Patch: dict(id=str, layer=str, actor=str, origin=str, body=tuple[str, ...], status=str,
-                reasons=list[str], evidence=tuple[_PAIR, ...], evidence_ids=tuple[str, ...]),
+                reasons=list[str], evidence=tuple[_PAIR, ...], evidence_ids=tuple[str, ...],
+                definition_changes=tuple[dict[str, "optional"], ...]),
     World: dict(_SNAPSHOT, patches=dict[str, Patch], patch_log=list[dict[str, Any]],
                 snapshots=dict[str, "snapshot"]),
 }
@@ -148,6 +149,28 @@ def _convert(value, schema, encode):
     if schema == "optional":
         return None if value is None else _type(value, str)
     if schema == "proposal_value":
+        if encode and isinstance(value, cardinal.ADT):
+            return {"type": "adt", "adt": value.name, "ctor": value.ctor,
+                    "fields": [[k, _convert(value.get(k), schema, True)] for k, _ in value.fields]}
+        if not encode and isinstance(value, dict) and value.get("type") == "adt":
+            _keys(value, ("type", "adt", "ctor", "fields"))
+            fields = {}
+            for pair in _type(value["fields"], list):
+                if len(_type(pair, list)) != 2:
+                    raise ValueError("invalid ADT field pair")
+                key, item = pair
+                if _type(key, str) in fields:
+                    raise ValueError("duplicate ADT field")
+                field_value = _convert(item, schema, False)
+                if field_value is None:
+                    raise ValueError("invalid null field")
+                fields[key] = cardinal._freeze(field_value)
+            return cardinal.ADT(_type(value["adt"], str), _type(value["ctor"], str), tuple(fields.items()))
+        if encode and type(value) is list and value and isinstance(value[0], cardinal.ADT):
+            if not all(isinstance(v, cardinal.ADT) and v.name == value[0].name for v in value):
+                raise ValueError("invalid list elements")
+            return {"type": "list", "elem": value[0].name,
+                    "value": [_convert(v, schema, True) for v in value]}
         if encode and type(value) is list:
             elem = type(value[0]).__name__ if value else "never"
             if value and (elem not in ("int", "str", "bool") or
@@ -159,6 +182,11 @@ def _convert(value, schema, encode):
             _keys(value, ("type", "elem", "value"))
             items = _type(value["value"], list)
             elem = value["elem"]
+            if items and isinstance(items[0], dict) and items[0].get("type") == "adt":
+                decoded = [_convert(v, schema, False) for v in items]
+                if not all(isinstance(v, cardinal.ADT) and v.name == elem for v in decoded):
+                    raise ValueError("inconsistent list element type")
+                return decoded
             if elem not in (("int", "str", "bool") if items else ("never",)):
                 raise ValueError("invalid list element type")
             for item in items:
@@ -182,6 +210,8 @@ def _convert(value, schema, encode):
         fields = _SNAPSHOT if schema == "snapshot" else _RECORDS[schema]
         if encode and schema != "snapshot":
             value = vars(_type(value, schema))
+        if not encode and schema is Patch and isinstance(value, dict):
+            value = {"definition_changes": [], **value}
         if not encode and schema in (World, "snapshot") and isinstance(value, dict):
             value = {"tick_count": 0, "gate": None, **value}
             economy = {"recipes", "worth", "sources"}
@@ -241,7 +271,15 @@ def _binding_json(binding):
     if binding is None:
         return None
     _type(binding, dict)
-    result = {"about": sorted(_type(item, str) for item in binding.get("about", ()))}
+    about = binding.get("about", ())
+    if about is None:
+        about = ()
+    if isinstance(about, str):
+        about = (about,)
+    result = {"about": sorted(_type(item, str) for item in about)}
+    if "claim" in binding:
+        cardinal._validate_claim(binding["claim"])
+        result["claim"] = deepcopy(binding["claim"])
     if binding.get("expression") is not None:
         result["expression"] = _type(binding["expression"], str)
     return result
@@ -299,29 +337,29 @@ def _segments(log):
     return normalized
 
 
-def run_with_replay(source, **run_inputs):
+def run_with_replay(source, *, grants=None, parallel=False, workers=None, **run_inputs):
     segment = _segment(source, **run_inputs)
-    world = cardinal.run(**segment, provider=MockProvider())
+    world = cardinal.run(**segment, grants=grants, provider=MockProvider(), parallel=parallel, workers=workers)
     return world, {"format": "cardinal-lang-replay", "version": 1, "segments": [segment]}
 
 
-def resume_with_replay(world, replay_log, source, **inputs):
+def resume_with_replay(world, replay_log, source, *, grants=None, parallel=False, workers=None, **inputs):
     _segments(replay_log)
     segment = _segment(source, **inputs)
     # A fragment may fail after executing earlier statements. Commit the world
     # and its segment together so a failed continuation remains replayable.
     candidate = deepcopy(world)
-    cardinal.resume(candidate, **segment, provider=MockProvider())
+    cardinal.resume(candidate, **segment, grants=grants, provider=MockProvider(), parallel=parallel, workers=workers)
     vars(world).update(vars(candidate))
     replay_log["segments"].append(segment)
     return world
 
 
-def replay_world(replay_log):
+def replay_world(replay_log, *, parallel=False, workers=None):
     first, *rest = _segments(replay_log)
-    world = cardinal.run(**first, provider=MockProvider())
+    world = cardinal.run(**first, provider=MockProvider(), parallel=parallel, workers=workers)
     for segment in rest:
-        cardinal.resume(world, **segment, provider=MockProvider())
+        cardinal.resume(world, **segment, provider=MockProvider(), parallel=parallel, workers=workers)
     return world
 
 

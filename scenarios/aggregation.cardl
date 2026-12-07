@@ -1,0 +1,9 @@
+setup {
+    hold tom ore x1
+    hold tom wheat x1
+}
+func tally(stock: list[int]): int = sum(stock)
+let counts = [count(tom, ore), count(tom, wheat)]
+let total = tally(counts)
+propose total by tom as stock
+promote stock when evidence >= tally(counts) with witness(sam), witness(zoe)

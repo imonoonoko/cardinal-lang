@@ -84,7 +84,7 @@ def _verify_effects(base, candidate, patch, program_source=""):
     return reasons
 
 
-def _reference_regression(candidate, base):
+def _reference_regression(candidate, base, grants=None):
     scenarios = Path(__file__).parent / "scenarios"
     for name in ("pip", "goron", "quest", "stray", "stray_pending"):
         context = {}
@@ -100,7 +100,7 @@ def _reference_regression(candidate, base):
             tables = {"recipe": candidate.recipes, "source": candidate.sources}
             source = "\n".join(stmt.raw for stmt in cardinal.Parser(source).parse()
                                if stmt.kind not in tables or stmt.args[0] not in tables[stmt.kind])
-        world = cardinal.resume(deepcopy(candidate), source, **context)
+        world = cardinal.resume(deepcopy(candidate), source, grants=grants, **context)
         if name == "goron":
             for material, change in (("mithril-blade", 1), ("mithril-ore", 0)):
                 key = "goron", material
@@ -127,10 +127,11 @@ def _quarantine(base, fragment, reasons):
 
 
 def apply_live_patch(program_source, patch_source, regression=None, *, witnesses=(), events=(),
-                     backing=None, numbered_instances=()):
+                     backing=None, numbered_instances=(), grants=None):
     """Evaluate a single amendment and return its gated world and decision."""
     context = dict(witnesses=witnesses, events=events, backing=backing,
-                   numbered_instances=set(numbered_instances))
+                   numbered_instances=set(numbered_instances),
+                   grants=None if grants is None else frozenset(grants))
     base = cardinal.run(program_source, **context)
     try:
         fragment = cardinal.parse_amend_fragment(patch_source)
@@ -149,9 +150,9 @@ def apply_live_patch(program_source, patch_source, regression=None, *, witnesses
     if reasons:
         return _quarantine(base, fragment, reasons)
     if patch.layer != "L3":
-        check = _reference_regression if regression is None else regression
         try:
-            passed = check(candidate, base)
+            passed = (_reference_regression(candidate, base, context["grants"]) if regression is None
+                      else regression(candidate, base))
         except Exception as exc:
             return _quarantine(base, fragment, ["regression-failure", str(exc)])
         if not passed:

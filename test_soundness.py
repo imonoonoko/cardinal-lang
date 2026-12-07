@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import random
 
 import cardinal
+import persistence
 
 
 SEED = 10
@@ -11,7 +12,7 @@ WITNESSES = ("milla",)
 EVENTS = ("event42",)
 CATEGORIES = (
     "expressions", "let", "conditionals", "view",
-    "procedures", "lifecycle", "author", "tick", "collections",
+    "procedures", "lifecycle", "author", "tick", "collections", "functions", "effects", "datatypes", "derived",
 )
 
 
@@ -53,8 +54,21 @@ def generate_cases(seed):
                     f"not ({value} {compare} {n}) or {count_expr} >= 1",
                     f"({value} - {n}) {op} {n}",
                 )[index % 4]
+                annotation = ("effects { propose }", "effects { propose, rng }", "")[index % 3]
                 if kind == "well":
                     templates = {
+                        "derived": (f'{setup} recipe finish consumes {product} produces final '
+                                    'rule path "" { path(x,y) :- produces(r,x,_), consumes(r,y,_) '
+                                    'path(x,y) :- path(x,z), path(z,y) } '
+                                    'rule leaves "" { leaves(y) :- path(_,y), not path(y,_) } '
+                                    f'propose listof leaves by {actor} as {pid}'),
+                        "effects": f"proc f() {annotation} {{ {propose} }} call f()",
+                        "datatypes": (f"type t = A(n:int) | B(n:int) let x = {('A', 'B')[index % 2]}(n:{value}) "
+                                      f"propose match x {{ A(k) => k, B(_) => x.n }} by {actor} as {pid}"),
+                        "functions": (
+                            f"func add(x:int):int=x + {n} "
+                            f"propose sum(map([add({value}), {n}], add)) by {actor} as {pid}"
+                        ),
                         "collections": (
                             f"let xs = [{value}, {n}] + []\n"
                             f"if len(xs) == 2 and xs[{index % 2}] > 0 {{ "
@@ -107,6 +121,26 @@ def generate_cases(seed):
                     cases.append(Case(kind, category, templates[category]))
                 else:
                     templates = {
+                        "derived": (
+                            (f'rule d "" {{ d({n}) :- not d({n}) }}', "unstratified-rule:"),
+                            (f'rule d "" {{ d(x) :- fact({label}) }}', "unsafe-rule:"),
+                            (f'rule d "" {{ d(x) :- missing{index}(x) }}', "unknown-relation:"),
+                        )[index % 3],
+                        "effects": (
+                            (f"proc f() effects {{}} {{ {propose} }}", "undeclared-effect:"),
+                            (f"requires events {propose} {promote}2 with {witness}", "undeclared-capability:"),
+                        )[index % 2],
+                        "datatypes": (
+                            (f"type t = A | B let x = match A {{ A => {value} }}", "non-exhaustive-match:"),
+                            (f"type t = A(n:int) let x = A(n:{label})", "type-mismatch:"),
+                            (f"type t = A(n:int) let x = A(n:{n}).missing", "unknown-field:"),
+                        )[index % 3],
+                        "functions": (
+                            (f"func f(): int = rng({n})", "impure-func:"),
+                            (f"func f(x:int):int=f(x + {n})", "recursive-func:"),
+                            (f"func f():bool={value}", "type-mismatch:"),
+                            (f"func f(x:int):int=x let xs=filter([{value}],f)", "type-mismatch:"),
+                        )[index % 4],
                         "collections": (
                             (f"let xs = [{value}, true]", "type-mismatch:"),
                             (f"let xs = [{value}] + [{label}]", "type-mismatch:"),
@@ -163,9 +197,9 @@ def minimize(source, predicate):
             return source
 
 
-def _run(source):
+def _run(source, **strategy):
     return cardinal.run(source, witnesses=WITNESSES, events=EVENTS,
-                        provider=cardinal.MockProvider())
+                        provider=cardinal.MockProvider(), **strategy)
 
 
 def _exception(operation, source):
@@ -200,11 +234,34 @@ def _execution_failure(source):
         first, second = _run(source), _run(source)
     except Exception:
         return None  # Execution exceptions are checked by well_typed_never_raises.
-    fields = ("facts", "proposals", "inventory", "errors")
+    fields = ("facts", "proposals", "inventory", "errors", "usage")
     differences = tuple(name for name in fields if getattr(first, name) != getattr(second, name))
     if differences:
         return differences, f"execution differs in {', '.join(differences)}"
     return None
+
+
+def _parallel_failure(source):
+    def observed(world):
+        return (persistence.serialize_world(world).encode("utf-8"), world.log,
+                list(map(str, world.errors)), world.usage)
+
+    try:
+        expected = observed(_run(source, parallel=False))
+    except cardinal.ProgramError:
+        return None  # Minimization can produce an invalid program.
+    for workers in (1, 2, 4):
+        try:
+            actual = observed(_run(source, parallel=True, workers=workers))
+        except Exception as error:
+            return type(error).__name__, f"workers={workers}: {error}"
+        if actual != expected:
+            return "parallel mismatch", f"workers={workers}"
+    return None
+
+
+def parallel_execution(seed, cases):
+    _check_cases(seed, cases, "well", lambda case, source: _parallel_failure(source))
 
 
 def _check_cases(seed, cases, kind, failure):
@@ -271,7 +328,7 @@ if __name__ == "__main__":
     totals = Counter(case.kind for case in cases)
     print(f"total: well={totals['well']} ill={totals['ill']} cases={len(cases)}", flush=True)
     for test in (well_typed_never_raises, ill_typed_rejected_at_author_time,
-                 determinism_of_generation, determinism_of_execution, category_coverage):
+                 determinism_of_generation, determinism_of_execution, parallel_execution, category_coverage):
         test(SEED, cases)
         print(f"PASS {test.__name__}", flush=True)
     minimizer_shrinks_synthetic_counterexample()

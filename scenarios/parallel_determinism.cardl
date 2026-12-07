@@ -1,0 +1,15 @@
+setup { hold a b x1 hold b c x1 }
+func double(x:int):int=x*2
+rule path "Reachable stock links" {
+    path(x,y) :- stock(x,y,_)
+    path(x,z) :- path(x,y),path(y,z)
+}
+on first { log "first" emit later }
+on second { log "second" }
+on later { log "later" }
+tick {
+    propose map([1,2,3],double) by a as doubled
+    propose path("a","c") by a as reachable
+    emit first emit second
+}
+tick { propose [rng(42),rng(42)] by a as draws }

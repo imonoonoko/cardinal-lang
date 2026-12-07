@@ -1,0 +1,18 @@
+recipe smelt consumes ore produces metal
+recipe cast consumes metal produces blank
+recipe finish consumes blank produces blade
+setup { hold smith ore x1 }
+rule needs "Transitive recipe inputs" {
+    needs(m, s) :- produces(r, m, _), consumes(r, s, _)
+    needs(m, s) :- needs(m, t), needs(t, s)
+}
+rule shortage "Materials with stock below two" {
+    shortage(m) :- stock(_, m, n), n < 2
+}
+tick {
+    forge smelt by smith
+    if needs("blade", "ore") and shortage("ore") {
+        propose listof shortage by smith as before
+    }
+}
+tick { propose listof shortage by smith as after }

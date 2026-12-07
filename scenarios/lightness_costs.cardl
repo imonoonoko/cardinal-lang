@@ -1,0 +1,9 @@
+setup { hold a ore x1 hold b salt x1 }
+func twice(x:int):int=x*2
+rule stocked "Materials paired with any stock row" {
+    stocked(m) :- stock(_,m,_), stock(_,_,_)
+}
+if len(map([1,2],twice)) == 2 {
+    propose [rng(7),rng(7)] by a as draws
+    propose (listof stocked) + [] by a as materials
+}

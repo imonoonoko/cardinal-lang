@@ -1,0 +1,5 @@
+type quest = Deliver(item: str, dest: str) | Failed(reason: str)
+let task = Deliver(dest: "mill", item: "wheat")
+propose task by tom as quest
+promote quest when evidence >= 2 with witness(milla), witness(zoe)
+propose match task { Deliver(_, place) => place, Failed(_) => "home" } by tom as destination
