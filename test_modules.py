@@ -120,10 +120,11 @@ class Modules(unittest.TestCase):
                                "line 2: private-name: delivery is private to module law")
 
     def test_resume_and_amend_visibility(self):
-        world = run("")
+        setup = "setup { hold tom wheat x2 }"
+        world = run(setup)
         fragment = ('import law\namend allowed layer L2 by tom origin user { call record() }\n'
                     'amend denied layer L2 by tom origin user { propose ledger by tom as p }')
-        self.assertIs(resume(world, fragment, modules={"law": LAW}), world)
+        self.assertIs(resume(world, fragment, modules={"law": LAW.replace(setup, "")}), world)
         self.assertEqual(world.inventory["tom", "wheat"], 2)
         self.assertEqual(world.patches["allowed"].status, "promoted")
         self.assertIn("record_id", world.proposals)

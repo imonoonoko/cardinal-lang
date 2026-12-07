@@ -3,6 +3,7 @@ import hashlib
 import json
 import operator
 import re
+import sys
 from collections import ChainMap, Counter
 from concurrent.futures import ThreadPoolExecutor
 from itertools import islice, repeat
@@ -59,7 +60,7 @@ class CapabilityError(ProgramError):
     """The host did not grant every capability required by the program."""
 
 
-LANGUAGE_VERSION = (8, 0)
+LANGUAGE_VERSION = (9, 0)
 _EFFECT_BY_KIND = {
     "author": "author", "narrate": "author", "invent": "author",
     "forge": "forge", "transfer": "forge", "discard": "forge", "draw": "forge",
@@ -185,6 +186,8 @@ class Proposal:
     origin: str = "propose"
     generated: bool = False
     provider: str | None = None
+    material_mentions: tuple = ()
+    generation_failed: bool = False
 
 
 @dataclass
@@ -334,16 +337,68 @@ def _binding_error(pid, name, binding, target_expression, value):
     return None
 
 
+class _Environment(dict):
+    """Runtime values and structural mentions captured at each let declaration."""
+    def __init__(self, values=(), mentions=None):
+        super().__init__(values)
+        self.mentions = dict(mentions or {})
+
+    def copy(self):
+        return _Environment(self, self.mentions)
+
+
+def _material_mentions(expr, env, columns):
+    names = set()
+    bindings = getattr(env, "mentions", {})
+
+    def visit(node, shadowed):
+        kind, _, value, *args = node
+        if kind == "match":
+            visit(value, shadowed)
+            for pattern, branch in args[0]:
+                identifiers = {p[2] for p in _walk_expr(pattern) if p[0] in ("rule", "apply")}
+                names.update(identifiers)
+                visit(branch, shadowed | identifiers)
+            return
+        if kind == "rule":
+            names.update((value,) if value in shadowed else bindings.get(value, (value,)))
+        elif kind == "count" and not _is_query(node, columns):
+            for target in (value, args[0]):
+                names.add(target if target in shadowed else env.get(target, target))
+        elif kind == "call":
+            names.add(value)
+            if not _is_query(node, columns):
+                names.update(re.findall(r"\w+", args[0]))
+        elif kind in ("construct", "apply", "listof", "origin", "status"):
+            names.add(value)
+            if kind == "construct":
+                names.update(key for key, _ in args[0])
+        elif kind in ("map", "filter", "fold", "field"):
+            names.add(args[-1])
+        if _is_query(node, columns) and kind != "listof":
+            names.add(_call_name(node))
+            children = _operands(node)
+        else:
+            children = _expr_children(node)
+        for child in children:
+            visit(child, shadowed)
+
+    visit(expr, set())
+    return tuple(sorted(names))
+
+
 def verify(pid, actor, evidence, threshold, world, witnesses, events, backing, *,
-           limits=DEFAULT_LIMITS, target_expression=None, target_value=None):
+           limits=DEFAULT_LIMITS, target_expression=None, target_value=None, require_content=False,
+           material_mentions=None):
     if not hasattr(evidence, "__len__"):
         evidence = tuple(evidence)
     _charge(world, limits, "evidence", len(evidence))
     seen = set()
+    eligible = []
     for kind, name in evidence:
+        binding = None
         if kind == "material":
-            # material is the proposer's own inventory by definition (F7);
-            # it is exempt from binding and self-evidence checks (SPEC section 4.23).
+            # Material is checked against the actor’s inventory, outside the registry.
             if world.inventory[actor, name] <= 0:
                 return VerifyError("missing-evidence:", pid, name), ()
             resolved = name
@@ -361,24 +416,34 @@ def verify(pid, actor, evidence, threshold, world, witnesses, events, backing, *
                 return VerifyError("missing-evidence:", pid, name), ()
             if name == actor:
                 return VerifyError("self-evidence:", pid, name), ()
-            error = _binding_error(pid, name, witnesses[name], target_expression, target_value)
+            binding = witnesses[name]
+            error = _binding_error(pid, name, binding, target_expression, target_value)
+            if error:
+                return error, ()
+            resolved = name
+        elif kind == "log_ref":
+            if name not in events or INTERNAL_EVENT.fullmatch(name):
+                return VerifyError("missing-evidence:", pid, name), ()
+            binding = events[name]
+            error = _binding_error(pid, name, binding, target_expression, target_value)
             if error:
                 return error, ()
             resolved = name
         else:
-            if name not in events or INTERNAL_EVENT.fullmatch(name):
-                return VerifyError("missing-evidence:", pid, name), ()
-            error = _binding_error(pid, name, events[name], target_expression, target_value)
-            if error:
-                return error, ()
-            resolved = name
+            return VerifyError("invalid-proof:", pid, kind), ()
         if resolved in seen:
             return VerifyError("duplicate-evidence:", pid, resolved), ()
         seen.add(resolved)
-    if len(seen) < threshold:
-        detail = f"count={len(seen)} < threshold={threshold}"
+        if kind == "material" and material_mentions is not None:
+            if name not in material_mentions and not material_mentions.intersection(name.split("-")):
+                continue
+        if not require_content or (binding is not None and binding["expression"] is not None):
+            eligible.append(resolved)
+    count = len(eligible)
+    if count < threshold:
+        detail = f"count={count} < threshold={threshold}"
         return VerifyError("below-threshold:", pid, detail), ()
-    return None, tuple(sorted(seen))
+    return None, tuple(sorted(eligible if material_mentions is not None else seen))
 
 
 @dataclass(frozen=True)
@@ -415,6 +480,13 @@ def _position(source, item, end=None):
                 start=item.start, end=end, excerpt=_source_line(source, item.line))
 
 
+def _check_digits(digits, source, token):
+    host_limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
+    if len(digits) > min(4300, host_limit or 4300):
+        raise ProgramError(f"line {token.line}: integer-literal-too-large: too many decimal digits",
+                           **_position(source, token))
+
+
 def _tokens(source):
     line, line_start = 1, 0
     for match in _LEX.finditer(source):
@@ -429,6 +501,17 @@ def _tokens(source):
                           match.end() - line_start + 1)
             if kind == '"':
                 raise ProgramError(f"line {line}: unterminated string", **_position(source, token))
+            if kind == "NUM":
+                _check_digits(text, source, token)
+            if kind == "STRING":
+                try:
+                    _decode(text).encode("utf-8")
+                except UnicodeEncodeError:
+                    raise ProgramError(f"line {start_line}: invalid-unicode: surrogate in string",
+                                       **_position(source, token)) from None
+                except json.JSONDecodeError:
+                    raise ProgramError(f"line {start_line}: invalid-string: invalid JSON string",
+                                       **_position(source, token)) from None
             yield token
     column = len(source) - line_start + 1
     yield Token("EOF", "", line, len(source), len(source), column, column)
@@ -531,6 +614,7 @@ class Parser:
             digits = self.take("NUM")
         elif re.fullmatch(r"x[0-9]+", token.text):
             digits = self.word()[1:]
+            _check_digits(digits, self.source, token)
         elif required:
             raise ProgramError(f"line {token.line}: expected count", **_position(self.source, token))
         else:
@@ -1127,16 +1211,34 @@ def render_expr(node):
 _DEFINITION_KINDS = ("proc", "rule", "recipe", "func", "type")
 
 
-def _definition_block(body):
-    return " ".join(("{", *(_definition_statement(stmt) for stmt in body), "}"))
+def _definition_block(body, funcs=()):
+    return " ".join(("{", *(_definition_statement(stmt, funcs) for stmt in body), "}"))
 
 
 def _literal_text(literal):
     return json.dumps(_decode(literal), ensure_ascii=False)
 
 
-def _definition_statement(stmt):
+def _definition_statement(stmt, funcs=()):
     kind, a = stmt.kind, stmt.args
+    if stmt.exported:
+        return "export " + _definition_statement(replace(stmt, exported=False), funcs)
+    if kind in _DEFINITION_KINDS:
+        return _definition_text(stmt, funcs)
+    if kind in ("world", "actor"):
+        return f"{kind} {a[0]}"
+    if kind == "gate":
+        return f"gate threshold {a[1]}"
+    if kind == "source":
+        return f"source {a[0]} budget {a[1]}"
+    if kind == "worth":
+        return f"worth {a[0]} = {a[1]}"
+    if kind == "opposes":
+        return f"opposes {render_expr(a[0])}, {render_expr(a[1])}"
+    if kind == "hold":
+        return f"hold {a[0]} {a[1]} x{a[2]}"
+    if kind == "on":
+        return f"on {a[0]} {_definition_block(a[1], funcs)}"
     if kind in ("propose", "invent"):
         return f"{kind} {render_expr(a[0])} by {a[1]} as {a[2]}"
     if kind in ("promote", "revive", "retract"):
@@ -1162,14 +1264,14 @@ def _definition_statement(stmt):
     if kind == "call":
         return f"call {a[0]}({', '.join(map(render_expr, a[1]))})"
     if kind == "if":
-        branch = f"if {render_expr(a[0])} {_definition_block(a[1])}"
-        return branch + (" else " + _definition_block(a[2]) if stmt.has_else else "")
+        branch = f"if {render_expr(a[0])} {_definition_block(a[1], funcs)}"
+        return branch + (" else " + _definition_block(a[2], funcs) if stmt.has_else else "")
     if kind == "view":
-        return f"view {a[0]} {a[1]} as {a[2]} in {_definition_block(a[3])}"
-    if kind == "tick":
-        return "tick " + _definition_block(a[0])
+        return f"view {a[0]} {a[1]} as {a[2]} in {_definition_block(a[3], funcs)}"
+    if kind in ("tick", "setup", "author"):
+        return kind + " " + _definition_block(a[0], funcs)
     if kind == "repeat":
-        return f"repeat {render_expr(a[0])} {_definition_block(a[1])}"
+        return f"repeat {render_expr(a[0])} {_definition_block(a[1], funcs)}"
     raise ProgramError(f"unsupported definition body statement: {kind}")
 
 
@@ -1202,7 +1304,7 @@ def _definition_text(stmt, funcs=()):
         annotation = "author " if author else ""
         if clause:
             atoms = ", ".join(sorted(clause[0]))
-            annotation = "effects {" + (" " + atoms if atoms else "") + " } "
+            annotation += "effects {" + (" " + atoms if atoms else "") + " } "
         return f"proc {name}({signature}) " + annotation + _definition_block(body)
     if stmt.kind == "recipe":
         def resources(side):
@@ -1311,9 +1413,10 @@ class _WorkerEvaluation:
     charges: list = field(default_factory=list)
     columns = frozenset()
 
-    def charge(self, line):
-        self.charges.append(line)
-        if len(self.charges) > self.remaining:
+    def charge(self, line, amount=1):
+        self.charges.append((line, amount))
+        self.remaining -= amount
+        if self.remaining < 0:
             # Commit replays this event through _charge to produce the real diagnostic.
             raise LimitError("worker step budget exhausted", line=line)
 
@@ -1344,8 +1447,8 @@ def _commit_unit(results, world, limits):
         pending[result.ordinal] = result
         while len(values) in pending:
             current = pending.pop(len(values))
-            for line in current.charges:
-                _charge(world, limits, "steps", line=line)
+            for line, amount in current.charges:
+                _charge(world, limits, "steps", amount, line=line)
             if current.error is not None:
                 raise current.error
             values.append(current.value)
@@ -1401,18 +1504,22 @@ def _evaluate_group(exprs, world, borrows, env, condition, checker):
             for expr in exprs]
 
 
+def _words(integer):
+    return max(1, (integer.bit_length() + 63) // 64)
+
+
 def evaluate(node, world, borrows=None, env=None, *, condition=False, checker=None):
     kind, line, value, *args = node
 
     def child(expr):
         return evaluate(expr, world, borrows, env, condition=condition, checker=checker)
 
-    def charge():
+    def charge(amount=1):
         if isinstance(checker, (_WorkerEvaluation, _ClauseEvaluation)):
-            checker.charge(line)
+            checker.charge(line, amount)
         else:
             # Condition limits belong to the enclosing statement (via _diagnostics).
-            _charge(world, checker.limits if checker else DEFAULT_LIMITS, "steps",
+            _charge(world, checker.limits if checker else DEFAULT_LIMITS, "steps", amount,
                     line=None if condition else line)
 
     def fault(message, **position):
@@ -1466,7 +1573,10 @@ def evaluate(node, world, borrows=None, env=None, *, condition=False, checker=No
             values = _run_unit(tasks, world, None, checker, entry_line=line)
             return values if kind == "map" else [item for item, keep in zip(items, values) if keep]
         for item in items:
-            charge()
+            if kind in ("sum", "max") and type(item) is int:
+                charge(max(_words(result), _words(item)))
+            else:
+                charge()
             if kind == "map":
                 result.append(invoke(args[0], (item,)))
             elif kind == "filter":
@@ -1550,12 +1660,19 @@ def evaluate(node, world, borrows=None, env=None, *, condition=False, checker=No
         return world.inventory[holder, material]
     if kind == "un":
         left = child(args[0])
+        if value != "not" and _words(left) > 1:
+            charge(_words(left) - 1)
         return not left if value == "not" else -left
     if value == "and":
         return child(args[0]) and child(args[1])
     if value == "or":
         return child(args[0]) or child(args[1])
     left, right = _evaluate_group(args, world, borrows, env, condition, checker)
+    if type(left) is int and type(right) is int:
+        a, b = _words(left), _words(right)
+        work = a * b if value in ("*", "/", "%") else max(a, b)
+        if work > 1:
+            charge(work - 1)
     if value in ("/", "%"):
         if right == 0:
             raise fault("division by zero")
@@ -1994,20 +2111,21 @@ def _base_relations(checker, world):
     def put(name, *row):
         rows[name][_row_key(row)] = row
 
-    for pid, expression in world.facts.items():
+    for pid, expression in sorted(world.facts.items()):
         put("fact", expression)
         v = world.proposals[pid].value
         if (isinstance(v, ADT) and v.ctor in checker.ctors and checker.ctors[v.ctor][1]
                 and _conforms(v, checker.ctors[v.ctor][0], checker)):
             put(v.ctor, *(v.get(k) for k, _ in checker.ctors[v.ctor][1]))
-    for p in world.proposals.values():
+    for pid in sorted(world.proposals):
+        p = world.proposals[pid]
         put("proposal", p.expression, p.actor, p.status)
-    for (holder, material), count in world.inventory.items():
+    for (holder, material), count in sorted(world.inventory.items()):
         if count > 0:
             put("stock", holder, material, count)
-    for name, recipe in world.recipes.items():
+    for name, recipe in sorted(world.recipes.items()):
         for side in ("consumes", "produces"):
-            for material, count in recipe[side].items():
+            for material, count in sorted(recipe[side].items()):
                 put(side, name, material, count)
     return rows
 
@@ -2035,9 +2153,9 @@ class _ClauseEvaluation:
     steps: int = 0
     columns = frozenset()
 
-    def charge(self, line=None):
+    def charge(self, line=None, amount=1):
         # Every event in this clause is attributed to the querying statement.
-        self.steps += 1
+        self.steps += amount
         if self.steps > self.remaining:
             raise LimitError("worker step budget exhausted", line=line)
 
@@ -2214,9 +2332,11 @@ class _Checker:
                 self.rules[name] = stmt.line
 
         self.handlers = {}
+        self.in_amend = False
         self.queue = []
         self.delivering = False
-        self.program_env = {}
+        self.program_env = _Environment()
+        self.invent_scopes = {}
         for stmt in statements:
             if stmt.kind == "on":
                 name, body = stmt.args
@@ -2866,6 +2986,8 @@ class _Checker:
                 if pid in proposals:
                     raise TypeError(prefix + f"repeated proposal {pid}")
                 self.expr_type(expr, top=True)
+                self.invent_scopes[id(stmt)] = (dict(self.bindings), self.closed_names.copy(),
+                                               self.closed_borrows.copy())
                 self.actor(stmt, actor)
                 proposals[pid] = False
             elif kind == "emit":
@@ -3076,6 +3198,11 @@ def _checked_program(source, modules=None, *, world=None, limits=None):
     namespaces = _Modules(source, statements, modules)
     inventory, proposals = Counter(), {}
     if world is not None:
+        for owner, body in namespaces.ordered.items():
+            for stmt in _walk_body(body):
+                if stmt.kind == "setup":
+                    raise TypeError("setup-in-resume: setup requires a new world",
+                                    **_position(namespaces.sources[owner], stmt))
         inventory = world.inventory.copy()
         proposals = {pid: proposal.status == "promoted" for pid, proposal in world.proposals.items()}
     with _diagnostics(source, statements):
@@ -3160,7 +3287,32 @@ def _call_body(stmt, checker, world, borrows, env):
     proc = checker.procs[name]
     params, body = proc.args[1], proc.args[-1]
     values = _evaluate_group(exprs, world, borrows, env, False, checker)
-    return body, {param: value for (param, _), value in zip(params, values)}
+    return body, _Environment({param: value for (param, _), value in zip(params, values)})
+
+
+def _validate_generation(generated, seed_value, world, env, checker, child):
+    if not isinstance(generated, str):
+        raise GenerationError("expected expression text")
+    try:
+        generated.encode("utf-8")
+        parser = Parser(generated)
+        candidate = parser.expr()
+        parser.take("EOF")
+        probe = copy(checker)
+        bindings, closed_names, closed_borrows = checker.invent_scopes[id(child)]
+        probe.bindings = ChainMap(bindings)
+        probe.closed_borrows = closed_borrows
+        probe.active_proposals = world.proposals
+        probe.closed_names = closed_names.copy()
+        probe.expr_type(candidate, top=True)
+        candidate_value = evaluate(candidate, world, env=env, checker=probe)
+        if not _same_value(candidate_value, seed_value):
+            raise GenerationError("generated value differs from seed")
+        return _material_mentions(candidate, env, checker.columns)
+    except LimitError:
+        raise
+    except (ValueError, RecursionError) as exc:
+        raise GenerationError(str(exc)) from exc
 
 
 def _execute_author(child, world, provider, env, checker):
@@ -3179,15 +3331,23 @@ def _execute_author(child, world, provider, env, checker):
         if pid in world.proposals:
             raise ProgramError(f"line {child.line}: repeated proposal {pid}")
         seed_rendered = render_expr(expr)
+        validation_world = copy(world)
+        validation_world.usage = world.usage.copy()
+        validation_world.rng_state = world.rng_state.copy()
+        validation_world.rng_log = world.rng_log.copy()
         seed_value = evaluate(expr, world, env=env, checker=checker)
         proposal = Proposal(seed_rendered, actor, child.line, value=seed_value,
                             origin="author", generated=True, provider=provider.name)
         try:
             _charge(world, checker.limits, "author")
-            proposal.expression = provider.invent(seed_rendered, actor)
+            generated = provider.invent(seed_rendered, actor)
+            proposal.material_mentions = _validate_generation(
+                generated, seed_value, validation_world, env, checker, child)
+            proposal.expression = generated
         except GenerationError as exc:
             error = VerifyError("generation-failed:", pid, str(exc), **_position(checker.source, child))
             proposal.status = "quarantined"
+            proposal.generation_failed = True
             proposal.reasons.append(str(error))
             entry["error"] = error
         world.proposals[pid] = proposal
@@ -3202,7 +3362,7 @@ def _execute_author(child, world, provider, env, checker):
 
 def _execute(statements, world, events, witnesses, backing, numbered_instances, checker, provider, borrows=None, env=None, *, author=False):
     if env is None:
-        env = {}
+        env = _Environment()
     if borrows is None:
         borrows = {}
     for index, stmt in enumerate(statements):
@@ -3262,22 +3422,25 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
         raise ProgramError(f"line {line}: author effect reached executor: {stmt.kind}")
     if stmt.kind in ("tick", "view"):
         scope = borrows
+        local = env.copy()
         if stmt.kind == "view":
             holder, material, name, body = stmt.args
             scope = {**borrows, name: (holder, material)}
+            local.mentions.pop(name, None)
         else:
             body, = stmt.args
             if checker.uses_relations and checker.tick_depth == 0:
                 checker.snapshot = _observation(checker, world)
                 checker.materialized = False
             checker.tick_depth += 1
-        _execute(body, world, events, witnesses, backing, numbered_instances, checker, provider, scope, env.copy())
+        _execute(body, world, events, witnesses, backing, numbered_instances, checker, provider, scope, local)
         if stmt.kind == "tick":
             checker.tick_depth -= 1
             if checker.tick_depth == 0:
                 checker.snapshot = None
-            world.tick_count += 1
-            world.log.append({"line": line, "statement": "tick", "tick_count": world.tick_count})
+            if not checker.in_amend:
+                world.tick_count += 1
+                world.log.append({"line": line, "statement": "tick", "tick_count": world.tick_count})
             _deliver(world, events, witnesses, backing, numbered_instances, checker, provider)
         return
     if stmt.kind == "amend":
@@ -3317,12 +3480,16 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
         return
     if stmt.kind == "let":
         name, expr = stmt.args
+        mentions = _material_mentions(expr, env, checker.columns)
         env[name] = evaluate(expr, world, borrows, env, checker=checker)
+        env.mentions[name] = mentions
     elif stmt.kind == "propose":
         expr, actor, pid = stmt.args
         if pid in world.proposals:
             raise ProgramError(f"line {line}: repeated proposal {pid}")
-        world.proposals[pid] = Proposal(render_expr(expr), actor, line, value=evaluate(expr, world, borrows, env, checker=checker))
+        world.proposals[pid] = Proposal(
+            render_expr(expr), actor, line, value=evaluate(expr, world, borrows, env, checker=checker),
+            material_mentions=_material_mentions(expr, env, checker.columns))
         checker.base_rows = None
     elif stmt.kind in ("promote", "revive", "retract"):
         action = stmt.kind
@@ -3336,12 +3503,13 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
         required_status = {"revive": ("quarantined", "retracted"), "promote": ("proposed",),
                            "retract": ("promoted",)}[action]
         previous_status = proposal.status
-        if proposal.status not in required_status:
+        if proposal.generation_failed or proposal.status not in required_status:
             error = VerifyError("invalid-state:", pid, f"{action} not allowed from {proposal.status}")
         else:
             error, ids = verify(pid, proposal.actor, items, threshold, world,
                                 witnesses, events, backing or {}, limits=checker.limits,
-                                target_expression=proposal.expression, target_value=proposal.value)
+                                target_expression=proposal.expression, target_value=proposal.value,
+                                material_mentions=set(proposal.material_mentions))
             provenance = world.fact_provenance.get(pid, {})
             history = provenance.get("retractions", [])
             if not error and action == "revive" and history:
@@ -3483,17 +3651,19 @@ def _decode(literal):
     return json.loads(literal.replace("\r", r"\r").replace("\n", r"\n"))
 
 
+def _expr_children(expr):
+    if expr[0] == "construct":
+        return (e for _, e in expr[3])
+    if expr[0] == "match":
+        return (expr[2], *(e for _, e in expr[3]))
+    if expr[0] in ("apply", "list"):
+        return expr[-1]
+    return (child for child in expr[2:] if isinstance(child, tuple))
+
+
 def _walk_expr(expr):
     yield expr
-    if expr[0] == "construct":
-        children = [e for _, e in expr[3]]
-    elif expr[0] == "match":
-        children = [expr[2], *(e for _, e in expr[3])]
-    elif expr[0] in ("apply", "list"):
-        children = expr[-1]
-    else:
-        children = (child for child in expr[2:] if isinstance(child, tuple))
-    for child in children:
+    for child in _expr_children(expr):
         yield from _walk_expr(child)
 
 
@@ -3516,17 +3686,9 @@ def _statement_expressions(stmt):
 
 def _needs_signature_checks(statements):
     """Keep flow inputs only when an amendment could invalidate typed consumers."""
-    if any(stmt.kind == "amend" and any(child.kind == "rule" for child in stmt.args[-1])
-           for stmt in _walk_body(statements)):
-        return True
-    if not any(stmt.kind == "amend" and any(s.kind in ("type", "func", "proc") for s in stmt.args[-1])
-               for stmt in _walk_body(statements)):
-        return False
-    for stmt in _walk_body(statements):
-        if stmt.kind == "type" or any(n[0] == "match" for expr in _statement_expressions(stmt)
-                                      for n in _walk_expr(expr)):
-            return True
-    return False
+    return any(stmt.kind == "amend" and any(child.kind in ("type", "func", "proc", "rule")
+                                            for child in stmt.args[-1])
+               for stmt in _walk_body(statements))
 
 
 def _draws_rng(expr, columns):
@@ -3570,7 +3732,7 @@ def _conforms(value, annotation, checker):
 
 
 def _check_type_replacement(checker, candidate):
-    """Recheck live consumers before a changed signature can invalidate a match."""
+    """Recheck live consumers against the candidate declaration environment."""
     continuations = [*checker.continuations,
                      *((body, 0, checker.program_env) for body in checker.handlers.values())]
     for body, start, env in continuations:
@@ -3617,9 +3779,11 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
         world.errors.append(error)
         patch.reasons.append(str(error))
     elif patch.evidence:
+        funcs = checker.funcs.keys() | {s.args[0] for s in body if s.kind == "func"}
         error, patch.evidence_ids = verify(
             patch.id, patch.actor, patch.evidence, max(2, world.gate or 2) if patch.layer == "L1" else 1,
             world, witnesses, events, backing or {}, limits=checker.limits,
+            target_expression=_definition_block(body, funcs), require_content=patch.layer == "L1",
         )
         if error:
             error = replace(error, **_position(checker.source, stmt, stmt.start + len(header)))
@@ -3666,7 +3830,7 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
             patch_checker.tick_depth = checker.tick_depth
             patch_checker.prepare_rendering(body)
             patch_checker.handlers = checker.handlers
-            patch_checker.queue = checker.queue.copy()
+            patch_checker.in_amend = True
             patch_checker.program_env = checker.program_env
             patch_checker.module = checker.module
             patch_checker.actors.update(checker.actors)
@@ -3761,7 +3925,14 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
             else:
                 for relation in checker.columns:
                     checker.snapshot.setdefault(relation, {})
-        _execute(body, world, *context)
+        main_queue = checker.queue
+        checker.queue = []
+        checker.in_amend = True
+        try:
+            _execute(body, world, *context)
+        finally:
+            checker.queue = main_queue
+            checker.in_amend = False
         patch.status = "promoted"
     world.patches[patch.id] = patch
     record = {"id": patch.id, "layer": patch.layer, "actor": patch.actor,

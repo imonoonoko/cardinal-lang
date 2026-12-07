@@ -16,7 +16,7 @@ def digest(text):
 BASE = 'proc f() { log "old" } recipe bar consumes ore x3 produces bar'
 EDIT = 'proc f() { log "new" } recipe bar consumes ore x2 produces bar rule fresh "ok"'
 AMEND = 'amend edit layer L1 by gm origin user with witness(ann), witness(bob) { ' + EDIT + ' }'
-INPUTS = dict(witnesses={w: {"about": ("edit",)} for w in ("ann", "bob")})
+INPUTS = dict(witnesses={w: {"about": ("edit",), "expression": "{ " + EDIT.replace("produces bar", "produces bar x1") + " }"} for w in ("ann", "bob")})
 
 
 class ContentAddressing(unittest.TestCase):

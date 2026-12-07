@@ -61,7 +61,8 @@ _RECORDS = {
     VerifyError: dict(code=str, proposal=str, detail=str, line="atom", column="atom", end_line="atom",
                       end_column="atom", start="atom", end="atom", excerpt="atom"),
     Proposal: dict(expression=str, actor=str, line=int, status=str, evidence=tuple[str, ...],
-                   reasons=list[str], value="proposal_value", origin=str, generated=bool, provider="optional"),
+                   reasons=list[str], value="proposal_value", origin=str, generated=bool, provider="optional",
+                   material_mentions=tuple[str, ...], generation_failed=bool),
     Patch: dict(id=str, layer=str, actor=str, origin=str, body=tuple[str, ...], status=str,
                 reasons=list[str], evidence=tuple[_PAIR, ...], evidence_ids=tuple[str, ...],
                 definition_changes=tuple[dict[str, "optional"], ...]),
@@ -210,6 +211,11 @@ def _convert(value, schema, encode):
         fields = _SNAPSHOT if schema == "snapshot" else _RECORDS[schema]
         if encode and schema != "snapshot":
             value = vars(_type(value, schema))
+        if not encode and schema is Proposal and isinstance(value, dict):
+            if value.keys() == fields.keys() - {"material_mentions", "generation_failed"}:
+                reasons = _type(value["reasons"], list)
+                failed = value["generated"] and any(_type(r, str).startswith("generation-failed:") for r in reasons)
+                value = dict(value, material_mentions=[], generation_failed=failed)
         if not encode and schema is Patch and isinstance(value, dict):
             value = {"definition_changes": [], **value}
         if not encode and schema in (World, "snapshot") and isinstance(value, dict):
@@ -337,29 +343,29 @@ def _segments(log):
     return normalized
 
 
-def run_with_replay(source, *, grants=None, parallel=False, workers=None, **run_inputs):
+def run_with_replay(source, *, modules=None, grants=None, parallel=False, workers=None, **run_inputs):
     segment = _segment(source, **run_inputs)
-    world = cardinal.run(**segment, grants=grants, provider=MockProvider(), parallel=parallel, workers=workers)
+    world = cardinal.run(**segment, grants=grants, modules=modules, provider=MockProvider(), parallel=parallel, workers=workers)
     return world, {"format": "cardinal-lang-replay", "version": 1, "segments": [segment]}
 
 
-def resume_with_replay(world, replay_log, source, *, grants=None, parallel=False, workers=None, **inputs):
+def resume_with_replay(world, replay_log, source, *, modules=None, grants=None, parallel=False, workers=None, **inputs):
     _segments(replay_log)
     segment = _segment(source, **inputs)
     # A fragment may fail after executing earlier statements. Commit the world
     # and its segment together so a failed continuation remains replayable.
     candidate = deepcopy(world)
-    cardinal.resume(candidate, **segment, grants=grants, provider=MockProvider(), parallel=parallel, workers=workers)
+    cardinal.resume(candidate, **segment, grants=grants, modules=modules, provider=MockProvider(), parallel=parallel, workers=workers)
     vars(world).update(vars(candidate))
     replay_log["segments"].append(segment)
     return world
 
 
-def replay_world(replay_log, *, parallel=False, workers=None):
+def replay_world(replay_log, *, modules=None, parallel=False, workers=None):
     first, *rest = _segments(replay_log)
-    world = cardinal.run(**first, provider=MockProvider(), parallel=parallel, workers=workers)
+    world = cardinal.run(**first, modules=modules, provider=MockProvider(), parallel=parallel, workers=workers)
     for segment in rest:
-        cardinal.resume(world, **segment, provider=MockProvider(), parallel=parallel, workers=workers)
+        cardinal.resume(world, **segment, modules=modules, provider=MockProvider(), parallel=parallel, workers=workers)
     return world
 
 

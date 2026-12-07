@@ -83,7 +83,7 @@ class ConditionalTests(unittest.TestCase):
         world = cardinal.run('''
             gate threshold 1 recipe make-bar consumes ore produces bar
             setup { hold a ore x1 }
-            if true { propose true by a as chosen } else {
+            if true { propose count(a, ore) > 0 by a as chosen } else {
                 propose rng(7) by a as skipped
                 forge make-bar by a
             }

@@ -31,19 +31,19 @@ def narration_logged():
 
 
 def provider_swap():
-    class ShoutProvider(MockProvider):
-        name = "shout"
+    class LiteralProvider(MockProvider):
+        name = "literal"
 
         def invent(self, seed, actor):
-            return f"{actor}: {seed}".upper()
+            return '"wheat bread"'
 
     world = resume(run(""), 'author { invent "wheat" + " bread" by tom as q1 }',
-                   provider=ShoutProvider())
+                   provider=LiteralProvider())
     proposal = world.proposals["q1"]
-    assert proposal.expression == 'TOM: ("WHEAT" + " BREAD")'
+    assert proposal.expression == '"wheat bread"'
     assert proposal.value == "wheat bread"
-    assert proposal.generated is True and proposal.provider == "shout"
-    assert world.log[0]["generated"] == "q1" and world.log[0]["provider"] == "shout"
+    assert proposal.generated is True and proposal.provider == "literal"
+    assert world.log[0]["generated"] == "q1" and world.log[0]["provider"] == "literal"
     assert not world.facts
 
 

@@ -125,7 +125,9 @@ func pair(a: int, b: int): list[int] = [a, b]
         self.assertNotEqual(address(original), address(original.replace("x", "y")))
         self.assertNotEqual(address("func f():list[int]=[]"), address("func f():list[str]=[]"))
         world = c.run(original + " amend edit layer L1 by a origin user with witness(sam), witness(zoe) {"
-                      + edited + "} propose f(1) by a as q", witnesses=WITNESSES)
+                      + edited + "} propose f(1) by a as q",
+                      witnesses={w: {"about": ["edit"], "expression": "{ func f(x: int) : int = (x + 1) }"}
+                                 for w in WITNESSES})
         self.assertEqual(world.patches["edit"].definition_changes,
                          (dict(kind="func", name="f", before=address(original), after=address(edited)),))
         self.assertEqual(world.proposals["q"].value, 2)

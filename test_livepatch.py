@@ -49,13 +49,13 @@ def test():
     body = ' { log "law" }'
     for clause, reason in (("", "missing-evidence:"), (" with witness(milla)", "below-threshold:"),
                            (" with witness(milla), backing(alias)", "duplicate-evidence:")):
-        denied = cardinal.run(header + clause + body, witnesses={"milla": {"about": ("law",)}}, backing={"alias": {"source": "milla", "about": ("law",)}})
+        denied = cardinal.run(header + clause + body, witnesses={"milla": {"about": ("law",), "expression": body.strip()}}, backing={"alias": {"source": "milla", "about": ("law",), "expression": body.strip()}})
         patch = denied.patches["law"]
         assert patch.status == "quarantined" and patch.reasons[0].startswith(reason)
         assert denied.patch_log[-1]["reasons"] == patch.reasons
         assert not patch.evidence_ids and not denied.snapshots
     law = apply_live_patch(program, header + " with witness(milla), log_ref(#event42)" + body,
-                           witnesses={"milla": {"about": ("law",)}}, events={"event42": {"about": ("law",)}})
+                           witnesses={"milla": {"about": ("law",), "expression": body.strip()}}, events={"event42": {"about": ("law",), "expression": body.strip()}})
     assert law.status == "promoted"
     assert law.world.patches["law"].evidence_ids == ("event42", "milla")
     for layer in ("L2", "L3"):
@@ -94,7 +94,7 @@ def test():
     assert cardinal.resume(base, scenario("pip")) is base
     assert base.proposals["c1"].status == "quarantined"
     before = deepcopy(base)
-    rejects(lambda: cardinal.resume(base, 'setup { hold eve ore x2 } propose claim("again") by eve as c1'),
+    rejects(lambda: cardinal.resume(base, 'propose claim("again") by eve as c1'),
             "repeated proposal c1")
     assert base == before
     print("PASS continuation checks use copies of existing state")

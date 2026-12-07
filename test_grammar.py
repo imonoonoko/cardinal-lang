@@ -12,7 +12,7 @@ SPEC = Path(__file__).parent / "docs" / "SPEC.md"
 if not SPEC.exists():
     SPEC = Path(__file__).with_name("SPEC.md")
 EXAMPLES = '''
-version 8.0
+version 9.0
 limits { steps: 10 }
 requires events
 module fixture
@@ -152,7 +152,7 @@ class Grammar(unittest.TestCase):
                           ('rng(3)', 'rng'), ('count(sam,ore)', 'count'), ('[1][0][-1]', 'index')]:
             with self.subTest(expr=expr):
                 self.assertEqual(c.Parser('let v = ' + expr).parse()[0].args[1][0], tag)
-        c.typecheck('version 08.00 log "two\nlines" // comment\n tick {}')
+        c.typecheck('version 09.00 log "two\nlines" // comment\n tick {}')
         repeat, = c.typecheck('tick 2 {}')
         self.assertEqual((repeat.kind, repeat.args[1][0].kind), ('repeat', 'tick'))
         c.typecheck('amend patch layer L0 by sam origin user {}')

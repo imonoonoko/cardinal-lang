@@ -58,8 +58,8 @@ def check_evidence():
     body = ' { log "law" }'
     missing = apply_live_patch("", header + body)
     valid = apply_live_patch("", header + " with witness(milla), log_ref(#event42)" + body,
-                             witnesses={"milla": {"about": ("p1",)}},
-                             events={"event42": {"about": ("p1",)}})
+                             witnesses={"milla": {"about": ("p1",), "expression": body.strip()}},
+                             events={"event42": {"about": ("p1",), "expression": body.strip()}})
     return (missing.status == "quarantined" and any("missing-evidence:" in r for r in missing.reasons)
             and valid.status == "promoted")
 

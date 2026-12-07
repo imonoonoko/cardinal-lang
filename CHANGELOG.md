@@ -11,9 +11,9 @@ Version correspondence (three different numbers, do not confuse them):
 
 | Thing | Current |
 |---|---|
-| Release (this changelog) | 0.2.0 |
-| Language specification | SPEC v8.0 (the number counts revisions of the design document; it is not a maturity claim) |
-| Program-side version declaration | `version 8.0` as accepted by the interpreter's compatibility check |
+| Release (this changelog) | 0.3.0 |
+| Language specification | SPEC v9.0 (the number counts revisions of the design document; it is not a maturity claim) |
+| Program-side version declaration | `version 9.0` as accepted by the interpreter's compatibility check |
 
 ## [Unreleased]
 
@@ -42,6 +42,78 @@ Version correspondence (three different numbers, do not confuse them):
 - (An earlier `test_primitives.py` failure around `amend` inside `view`
   was triaged and fixed; the full suite passes as of
   2026-12-06.)
+
+## [0.3.0] — 2026-12-08
+
+The seam-hardening release: SPEC v9.0, `LANGUAGE_VERSION` (9, 0). An
+adversarial multi-model review of 0.2.0 found the evidence gate and the
+economy sound taken one at a time, but found holes where mechanisms
+meet — `amend`, save/restore, and `resume`. This release closes them.
+Every fix is covered by the new `test_review_r1.py` and the updated
+suites.
+
+### Fixed
+
+- **Amend evidence is content-bound, and self-material no longer
+  counts at L1** (R1-a, R1-d). An L1 amendment's threshold can now be
+  met only by independent registry evidence whose registered
+  `expression` matches the patch body; ID-only registrations are
+  quarantined, and the author's own material is never counted toward
+  an L1 threshold.
+- **Material evidence must be referenced** (R1-b). Material counts
+  toward a promotion threshold only when the proposal's expression —
+  after `let` expansion — actually mentions the material, as an
+  identifier, a `count` target, or a word inside the claim text.
+  Proposals restored from old saves, which carry no recorded mention,
+  get no material credit. The PHILOSOPHY wording was aligned to match.
+- **`invent` output is evaluation-checked** (R1-c). Generated text is
+  parsed and evaluated as a single expression in the seed's
+  environment and adopted only when its type and value agree with the
+  seed's evaluated value. A mismatch or failure is recorded as a
+  generation failure, and a failed proposal can never be promoted,
+  not even via `revive`.
+- **`setup` is rejected inside `resume`** (R1-e). A continuation
+  segment — directly or through an imported module — that contains
+  `setup` is rejected before execution with `setup-in-resume:`, so
+  restoring a world can no longer re-mint the initial stock.
+- **Replay determinism after save/restore** (R1-f). Derived-rule base
+  relations are registered in a canonical order (facts and proposals
+  by ID, inventory by owner and material, recipes by name and side),
+  so the first guard error, quarantine reasons, and the world hash
+  agree before and after a save/restore/replay round trip.
+- **Post-amend residual type checking** (R1-g). When an amendment
+  changes a function or procedure signature, a type definition, or a
+  relation's column types, the trial re-checks the following
+  statements and event handlers under the amended declarations; an
+  inconsistency quarantines the patch with a recorded reason instead
+  of leaking a host exception at run time.
+- **Event delivery is isolated during amend trials** (R1-h). A patch
+  trial at any layer can no longer advance event delivery or tick
+  progression in ways later statements observe.
+- **Integer operations are charged by word count** (R1-i). Each
+  integer operand costs by its 64-bit word length, so a repeated-
+  squaring chain reaches the step limit instead of running for an
+  unbounded wall-clock time. One-word integers keep their previous
+  unit cost.
+- **Diagnostics instead of host exceptions** (R1-k). Oversized integer
+  literals, strings containing lone surrogates, and unknown evidence
+  kinds are now reported as language diagnostics rather than escaping
+  as host `ValueError` / `UnicodeEncodeError`.
+
+### Added
+
+- The replay API — `run_with_replay`, `resume_with_replay`,
+  `replay_world` — accepts a `modules=` dictionary (R1-j), so worlds
+  whose segments import modules can be replayed.
+- `test_review_r1.py`: regression cases for all of the above.
+
+### Changed
+
+- **Breaking: program version compatibility.** `LANGUAGE_VERSION` is
+  now (9, 0). Programs declaring an older major version — including
+  every 8.x declaration — are rejected with `incompatible-version:`
+  before execution, under the same versioning rule as previous
+  releases.
 
 ## [0.2.0] — 2026-12-07
 

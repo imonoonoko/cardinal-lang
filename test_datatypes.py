@@ -158,7 +158,7 @@ call submit(map(xs,wrap))
         self.assertNotEqual(before, after)
         self.assertNotEqual(before, c.definition_hashes('type u = A')['type','u'])
         world = c.run(base + ' amend edit layer L1 by gm origin user with witness(ann), witness(bob) { '
-                      + edit + ' }', witnesses=evidence('edit'))
+                      + edit + ' }', witnesses=evidence('edit', expression='{ ' + edit + ' }'))
         self.assertEqual(world.patches['edit'].definition_changes,
                          (dict(kind='type', name='t', before=before, after=after),))
 
@@ -166,7 +166,7 @@ call submit(map(xs,wrap))
         prefix = ('type t = A func current():t = A '
                   'amend edit layer L1 by gm origin user with witness(ann), witness(bob) '
                   '{ type t = A | B func current():t = B } ')
-        inputs = dict(witnesses=evidence('edit'))
+        inputs = dict(witnesses=evidence('edit', expression='{ type t = A | B func current() : t = B }'))
         world = c.run(prefix + 'propose match current() { A => 1 } by gm as q', **inputs)
         self.assertEqual(world.patches['edit'].status, 'quarantined')
         self.assertIn('non-exhaustive-match: B', world.patches['edit'].reasons[0])

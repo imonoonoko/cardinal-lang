@@ -80,7 +80,8 @@ class Effects(unittest.TestCase):
                     self.assertIn('insufficient-layer:', patch.reasons[0])
         src = ('amend p layer L1 by tom origin user with witness(w), witness(x) '
                '{ proc f() effects {} { forge make by tom } }')
-        patch = c.run(src, witnesses=PROOFS).patches['p']
+        binding = {"about": ["p"], "expression": "{ proc f() effects { } { forge make by tom } }"}
+        patch = c.run(src, witnesses=dict.fromkeys(PROOFS, binding)).patches['p']
         self.assertEqual(patch.status, 'quarantined')
         self.assertIn('undeclared-effect:', patch.reasons[0])
 

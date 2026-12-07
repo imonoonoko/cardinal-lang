@@ -177,7 +177,7 @@ view a absent as z in { propose origin of z by a as missing }""")
         fragment = """amend add layer L2 by a origin user {
             forge make-coal by a
             view a ore as n in {
-                propose rng(n) by a as p
+                propose rng(count(a, ore)) by a as p
                 promote p when evidence >= 1 with material(ore)
                 propose origin of p by a as src
             }

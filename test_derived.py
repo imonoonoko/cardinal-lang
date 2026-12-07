@@ -16,6 +16,11 @@ PROMOTE = 'promote q when evidence >= 2 with witness(ann), witness(bob)'
 PATCH = 'amend edit layer L1 by gm origin user with witness(ann), witness(bob) { '
 
 
+def patch_witnesses(body):
+    binding = {"about": ["edit"], "expression": "{ " + body + " }"}
+    return dict.fromkeys(WITNESSES, binding)
+
+
 class Derived(unittest.TestCase):
     def test_closure(self):
         world = c.run(SCENARIO + ' propose needs("blade","metal") by smith as middle')
@@ -127,7 +132,7 @@ class Derived(unittest.TestCase):
         self.assertEqual(c.definition_hashes(RULE)["rule", "d"], digest(RULE))
         self.assertEqual(c.definition_hashes(RULE), c.definition_hashes(RULE.replace(' ', '\n')))
         world = c.run(STOCK + RULE + ' ' + PATCH + changed + ' } propose listof d by gm as q',
-                      witnesses=WITNESSES)
+                      witnesses=patch_witnesses(changed.replace('n < 3', '(n < 3)')))
         patch = world.patches["edit"]
         self.assertEqual(patch.status, "promoted", patch.reasons)
         self.assertEqual(patch.definition_changes, (dict(kind="rule", name="d", before=digest(RULE),
@@ -173,12 +178,12 @@ class Derived(unittest.TestCase):
         src = (STOCK + RULE + ' ' + PATCH +
                'rule d "candidate" { d(x) :- stock(_,_,x), not e(x) } } '
                'rule e "" { e(x) :- d(x) } propose listof d by gm as q')
-        world = c.run(src, witnesses=WITNESSES)
+        world = c.run(src, witnesses=patch_witnesses('rule d "candidate" { d(x) :- stock(_, _, x), not e(x) }'))
         self.assertEqual(world.patches["edit"].status, "quarantined")
         self.assertIn("unstratified-rule:", world.patches["edit"].reasons[0])
         self.assertEqual(world.proposals["q"].value, [10, 2])
         src = STOCK + RULE + ' ' + PATCH + 'let xs=listof d }'
-        world = c.run(src, witnesses=WITNESSES, limits={"steps": 4})
+        world = c.run(src, witnesses=patch_witnesses('let xs = listof d'), limits={"steps": 4})
         self.assertEqual(world.patches["edit"].status, "quarantined")
         self.assertIn("limit-exceeded:", world.patches["edit"].reasons[0])
         self.assertEqual(world.usage["steps"], 3)

@@ -21,6 +21,10 @@ def patch(layer, body, proofs=""):
     return f"amend p layer {layer} by tom origin user {proofs} {{ {body} }}"
 
 
+def patch_proofs(body):
+    return {w: {"about": ["p"], "expression": "{ " + body + " }"} for w in PROOFS}
+
+
 class GateLayerTests(unittest.TestCase):
     def test_default_explicit_and_omitted(self):
         world = c.run(CLAIM + ONE, witnesses=PROOFS)
@@ -83,11 +87,12 @@ class GateLayerTests(unittest.TestCase):
         body = 'world village actor tom rule tax "levy" proc levy() { propose tax by tom as rate }'
         program = patch("L1", body, proofs)
         result = apply_live_patch(program, patch("L2", "call levy()").replace("amend p ", "amend next "),
-                                  witnesses=PROOFS, regression=lambda candidate, base: True)
+                                  witnesses=patch_proofs(body), regression=lambda candidate, base: True)
         self.assertEqual(result.status, "promoted", result.reasons)
         self.assertEqual(result.world.proposals["rate"].expression, "tax")
         for effect in ("gate threshold 1", "source coal budget 4"):
-            failed = c.run(patch("L1", effect + " forge missing by tom", proofs), witnesses=PROOFS)
+            candidate = effect + " forge missing by tom"
+            failed = c.run(patch("L1", candidate, proofs), witnesses=patch_proofs(candidate))
             self.assertEqual(failed.patches["p"].status, "quarantined")
             self.assertIsNone(failed.gate)
             self.assertFalse(failed.sources)
@@ -102,10 +107,11 @@ class GateLayerTests(unittest.TestCase):
                 self.assertEqual(world.errors[-1].code, "declaration-in-amend:")
         source = "gate threshold 3 " + CLAIM
         for proofs, reason in (("", "missing-evidence:"), (two, "below-threshold:")):
-            world = c.run(source + patch("L1", body, proofs), witnesses=PROOFS)
+            world = c.run(source + patch("L1", body, proofs), witnesses=patch_proofs(body))
             self.assertTrue(world.patches["p"].reasons[0].startswith(reason))
             self.assertEqual(world.gate, 3)
-        world = c.run(source + patch("L1", body, three) + ONE, witnesses=PROOFS)
+        world = c.run(source + patch("L1", body, three) + ONE.replace("witness(w)", "witness(z)"),
+                      witnesses={**patch_proofs(body), "z": {"about": ["q"]}})
         self.assertIn("q", world.facts)
         restored = persistence.deserialize_world(persistence.serialize_world(world))
         self.assertEqual(restored.gate, 1)

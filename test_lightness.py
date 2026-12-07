@@ -38,7 +38,7 @@ class Lightness(unittest.TestCase):
 
     def test_cost_table(self):
         for source, steps in [
-            ("version 8.0 limits {steps:10} on done {}", 0),
+            ("version 9.0 limits {steps:10} on done {}", 0),
             ("setup {hold a ore x2 hold b ore x1} let n=count(a,ore)", 2),
             ("func inc(x:int):int=x+1 let n=inc(1)", 3),
             ("let n=match true { true => 1, false => 0 }", 2),
@@ -112,7 +112,7 @@ class Lightness(unittest.TestCase):
             self.usage(source, 3 + prefixes + 1)
 
     def test_parallel_derived_commit(self):
-        source = ('setup {hold a ore x1 hold b salt x1}\n'
+        source = ('\n'
                   'func ok(x:int):bool=sum([x])>0\n'
                   'rule d "" {d(m) :- stock(_,m,_)}\n'
                   'rule e "" {e(m) :- d(m), ok(1)}\n'
@@ -121,7 +121,7 @@ class Lightness(unittest.TestCase):
             expected = None
             for workers in (None, 1, 2, 4):
                 with self.subTest(limit=limit, workers=workers):
-                    world = c.World()
+                    world = c.run("setup {hold a ore x1 hold b salt x1}")
                     options = dict(parallel=workers is not None, workers=workers,
                                    limits={'steps': limit})
                     if limit == 12:

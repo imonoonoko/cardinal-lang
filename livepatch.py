@@ -95,12 +95,19 @@ def _reference_regression(candidate, base, grants=None):
             context = dict(witnesses={"ren": {"about": ("y1",)}},
                            events={"salvage-log": {"about": ("y1",)}})
         source = (scenarios / f"{name}.cardl").read_text()
+        trial = deepcopy(candidate)
         if name == "goron":
             # Exercise the candidate's laws when it already declares this recipe or source.
             tables = {"recipe": candidate.recipes, "source": candidate.sources}
-            source = "\n".join(stmt.raw for stmt in cardinal.Parser(source).parse()
-                               if stmt.kind not in tables or stmt.args[0] not in tables[stmt.kind])
-        world = cardinal.resume(deepcopy(candidate), source, grants=grants, **context)
+            continuation = []
+            for stmt in cardinal.Parser(source).parse():
+                if stmt.kind == "setup":
+                    fixture = cardinal.run(stmt.raw, grants=grants)
+                    trial.inventory.update(fixture.inventory)
+                elif stmt.kind not in tables or stmt.args[0] not in tables[stmt.kind]:
+                    continuation.append(stmt.raw)
+            source = "\n".join(continuation)
+        world = cardinal.resume(trial, source, grants=grants, **context)
         if name == "goron":
             for material, change in (("mithril-blade", 1), ("mithril-ore", 0)):
                 key = "goron", material

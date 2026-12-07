@@ -13,7 +13,7 @@ let n = count(a, material)
 forge make-bar by a
 let ready = n == 2
 let label = "bar"
-propose n + count(a, ore) by a as total
+propose n + count(a, bar) by a as total
 author { invent label + "!" by a as seed }
 propose ready and true by a as flag
 if ready { promote total when evidence >= n with material(bar), material(ore) }

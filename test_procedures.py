@@ -19,9 +19,9 @@ class Procedures(unittest.TestCase):
         world = run('''gate threshold 1 setup { hold smith ore x1 }
             proc report(n: int, ok: bool, text: str) {
                 if ok { propose text by smith as p
-                        promote p when evidence >= n with material(ore) }
+                        promote p when evidence >= n with witness(w) }
             }
-            view smith ore as b in { if b == 1 { call report(b, true, "ready") } }''')
+            view smith ore as b in { if b == 1 { call report(b, true, "ready") } }''', witnesses={"w": {"about": ["p"]}})
         self.assertEqual(world.proposals["p"].value, "ready")
         self.assertEqual(world.proposals["p"].status, "promoted")
 

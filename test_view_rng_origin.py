@@ -100,7 +100,7 @@ view a missing as n in { propose origin of n by a as missing }""")
 
 def patch_rollback():
     world = run("""gate threshold 1 recipe make-blade consumes ore produces blade setup { hold a ore x2 }
-propose rng(7) by a as p""")
+propose rng(7 + count(a, blade)) by a as p""")
     updated = resume(world, """amend patch layer L2 by a origin user {
   forge make-blade by a
   promote p when evidence >= 1 with material(blade)

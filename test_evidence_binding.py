@@ -100,20 +100,20 @@ def test():
     assert world.patches["p1"].status == "quarantined"
     assert any("unbound-evidence:" in r for r in world.patches["p1"].reasons), world.patches["p1"].reasons
     amend_self = 'amend p1 layer L1 by pip origin ai with witness(pip), witness(a) {\nlog "trial"\n}'
-    world = run(amend_self, witnesses={"pip": bound("p1"), "a": bound("p1")})
+    world = run(amend_self, witnesses={"pip": bound("p1", expression='{ log "trial" }'), "a": bound("p1", expression='{ log "trial" }')})
     assert world.patches["p1"].status == "quarantined"
     assert any("self-evidence:" in r for r in world.patches["p1"].reasons), world.patches["p1"].reasons
-    world = run(amend, witnesses={"a": bound("p1"), "b": bound("p1")})
+    world = run(amend, witnesses={"a": bound("p1", expression='{ log "trial" }'), "b": bound("p1", expression='{ log "trial" }')})
     assert world.patches["p1"].status != "quarantined" or not any(
         "evidence" in r for r in world.patches["p1"].reasons), world.patches["p1"].reasons
     print("PASS P8 amend gate enforces binding and self-evidence")
 
-    # P4 (kept): material is the proposer's own inventory only.
+    # P4: mentioned material must belong to the proposer.
     setup = 'setup {\n    hold pip sword x1\n}\n'
-    src = "gate threshold 1 " + setup + 'propose claim("armed") by pip as c1\npromote c1 when evidence >= 1 with material(sword)'
+    src = "gate threshold 1 " + setup + 'propose claim("armed with sword") by pip as c1\npromote c1 when evidence >= 1 with material(sword)'
     world = run(src)
     assert world.proposals["c1"].status == "promoted"
-    src = "gate threshold 1 " + setup + 'propose claim("armed") by goron as c1\npromote c1 when evidence >= 1 with material(sword)'
+    src = "gate threshold 1 " + setup + 'propose claim("armed with sword") by goron as c1\npromote c1 when evidence >= 1 with material(sword)'
     world = run(src)
     assert world.proposals["c1"].status == "quarantined"
     assert codes(world) == ["missing-evidence:"], codes(world)

@@ -97,7 +97,7 @@ class TickEventsTests(unittest.TestCase):
                   limits={'steps': 12})
         self.assertEqual(w.patches['bad'].status, 'quarantined')
         self.assertEqual(w.patches['good'].status, 'promoted')
-        self.assertEqual(w.tick_count, 1)
+        self.assertEqual(w.tick_count, 0)
         self.assertEqual([e['message'] for e in w.log if 'message' in e], ['handled'] * 2)
         self.assertEqual(p.deserialize_world(p.serialize_world(w)), w)
 

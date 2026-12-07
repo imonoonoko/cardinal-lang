@@ -1,6 +1,6 @@
 # Known limitations
 
-The honest list, as of language v8.0 / release 0.2.0. The claims ledger in
+The honest list, as of language v9.0 / release 0.3.0. The claims ledger in
 the README says what is enforced; this file says what is not, and what is
 deliberately not attempted.
 
