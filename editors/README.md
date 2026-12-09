@@ -12,6 +12,17 @@ file. To install it permanently, package it with `vsce package` and
 install the resulting `.vsix`, or copy the folder into your VS Code
 extensions directory.
 
+## Verification
+
+The grammar has been verified with the real TextMate engine
+(vscode-textmate + vscode-oniguruma, the libraries VS Code itself
+uses): it loads without errors and tokenizes all 35 `.cardl` files in
+this repository, with checks confirming that comment and string
+contents never receive keyword scopes, that `mithril-ore` is a
+single identifier token, and that `my-count-1` splits into a name,
+an operator, and a number (8/8 checks pass). A load test inside an
+actual VS Code GUI window has not been done yet.
+
 ## Other editors
 
 The grammar is a standard TextMate grammar and can be reused by any
