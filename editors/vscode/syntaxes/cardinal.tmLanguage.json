@@ -1,0 +1,105 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Cardinal",
+  "scopeName": "source.cardinal",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#string" },
+    { "include": "#event-ref" },
+    { "include": "#internal-event" },
+    { "include": "#number" },
+    { "include": "#keyword" },
+    { "include": "#function-call" },
+    { "include": "#operator" },
+    { "include": "#identifier" }
+  ],
+  "repository": {
+    "comment": {
+      "name": "comment.line.double-slash.cardinal",
+      "match": "//.*$"
+    },
+    "string": {
+      "name": "string.quoted.double.cardinal",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.cardinal",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "event-ref": {
+      "name": "constant.other.event-ref.cardinal",
+      "match": "#[A-Za-z_](?:[A-Za-z0-9_]|-[A-Za-z_])*"
+    },
+    "internal-event": {
+      "name": "constant.other.internal-event.cardinal",
+      "match": "(?<![A-Za-z0-9_-])line[0-9]+(?![A-Za-z0-9_-])"
+    },
+    "number": {
+      "name": "constant.numeric.integer.cardinal",
+      "match": "(?<![A-Za-z0-9_-])[0-9]+(?![A-Za-z0-9_-])"
+    },
+    "keyword": {
+      "patterns": [
+        {
+          "name": "keyword.control.statement.cardinal",
+          "match": "(?<![A-Za-z0-9_-])(?:propose|promote|revive|retract|quarantine|forge|transfer|discard|draw|enact|hold|setup|invent|narrate|log|tick|repeat|emit|on|view|let|call|amend)(?![A-Za-z0-9_-])"
+        },
+        {
+          "name": "keyword.control.conditional.cardinal",
+          "match": "(?<![A-Za-z0-9_-])(?:if|else)(?![A-Za-z0-9_-])"
+        },
+        {
+          "name": "keyword.declaration.cardinal",
+          "match": "(?<![A-Za-z0-9_-])(?:world|actor|rule|recipe|worth|gate|proc|func|type|opposes|source|module|import|export|version|limits|requires)(?![A-Za-z0-9_-])"
+        },
+        {
+          "name": "keyword.other.author.cardinal",
+          "match": "(?<![A-Za-z0-9_-])author(?![A-Za-z0-9_-])"
+        },
+        {
+          "name": "support.function.evidence.cardinal",
+          "match": "(?<![A-Za-z0-9_-])(?:witness|backing|material|log_ref)(?![A-Za-z0-9_-])"
+        },
+        {
+          "name": "support.function.builtin.cardinal",
+          "match": "(?<![A-Za-z0-9_-])(?:count|rng|len|map|filter|fold|sum|max|listof|match)(?![A-Za-z0-9_-])"
+        },
+        {
+          "name": "keyword.operator.logical.cardinal",
+          "match": "(?<![A-Za-z0-9_-])(?:and|or|not)(?![A-Za-z0-9_-])"
+        },
+        {
+          "name": "constant.language.boolean.cardinal",
+          "match": "(?<![A-Za-z0-9_-])(?:true|false)(?![A-Za-z0-9_-])"
+        },
+        {
+          "name": "storage.type.cardinal",
+          "match": "(?<![A-Za-z0-9_-])(?:int|bool|str|list)(?![A-Za-z0-9_-])"
+        },
+        {
+          "name": "constant.other.layer.cardinal",
+          "match": "(?<![A-Za-z0-9_-])(?:L0|L1|L2|L3)(?![A-Za-z0-9_-])"
+        },
+        {
+          "name": "keyword.other.particle.cardinal",
+          "match": "(?<![A-Za-z0-9_-])(?:by|as|in|from|to|when|evidence|with|because|consumes|produces|budget|threshold|layer|origin|status|of|effects|user|ai|x)(?![A-Za-z0-9_-])"
+        }
+      ]
+    },
+    "function-call": {
+      "name": "support.function.call.cardinal",
+      "match": "[A-Za-z_](?:[A-Za-z0-9_]|-[A-Za-z_])*(?=\\()"
+    },
+    "operator": {
+      "name": "keyword.operator.cardinal",
+      "match": ":-|>=|<=|==|!=|[-+*/%<>=:]"
+    },
+    "identifier": {
+      "name": "variable.other.identifier.cardinal",
+      "match": "[A-Za-z_](?:[A-Za-z0-9_]|-[A-Za-z_])*"
+    }
+  }
+}

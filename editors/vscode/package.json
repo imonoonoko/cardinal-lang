@@ -1,0 +1,31 @@
+{
+  "name": "cardinal-lang",
+  "displayName": "Cardinal Language",
+  "description": "Syntax highlighting for Cardinal (.cardl) files",
+  "version": "0.1.0",
+  "publisher": "imonoonoko",
+  "license": "Apache-2.0",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "cardinal",
+        "aliases": ["Cardinal", "cardinal"],
+        "extensions": [".cardl"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "cardinal",
+        "scopeName": "source.cardinal",
+        "path": "./syntaxes/cardinal.tmLanguage.json"
+      }
+    ]
+  }
+}
