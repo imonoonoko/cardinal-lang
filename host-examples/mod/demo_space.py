@@ -1,4 +1,4 @@
-"""Run a shift at the orbital trading post with python3 mod/demo_space.py."""
+"""Run a shift at the orbital trading post with python3 host-examples/mod/demo_space.py."""
 
 from cardinal_core import CardinalCore, make_element, rule_statement
 

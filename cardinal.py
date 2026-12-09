@@ -13,6 +13,14 @@ from contextlib import contextmanager, nullcontext
 from copy import copy, deepcopy
 from dataclasses import dataclass, field, replace
 
+__all__ = (
+    "run", "resume", "typecheck", "definition_hashes", "required_capabilities",
+    "language_version", "format_diagnostic",
+    "World", "Proposal", "Patch", "ADT", "VerifyError",
+    "ProgramError", "TypeError", "LimitError", "CapabilityError", "GenerationError",
+    "GenerationProvider", "MockProvider",
+)
+
 ID = r"[A-Za-z_](?:[A-Za-z0-9_]|-[A-Za-z_])*"
 _ECONOMY = ("recipe", "worth", "source")
 _LAWS = (*_ECONOMY, "gate")
@@ -60,7 +68,7 @@ class CapabilityError(ProgramError):
     """The host did not grant every capability required by the program."""
 
 
-LANGUAGE_VERSION = (9, 0)
+LANGUAGE_VERSION = (9, 2)
 _EFFECT_BY_KIND = {
     "author": "author", "narrate": "author", "invent": "author",
     "forge": "forge", "transfer": "forge", "discard": "forge", "draw": "forge",
@@ -205,6 +213,10 @@ class Patch:
     definition_changes: tuple = ()
 
 
+def _rng_draw_counts(rng_log):
+    return Counter(entry["seed"] for entry in rng_log)
+
+
 @dataclass
 class World:
     inventory: Counter = field(default_factory=Counter)  # (holder, material)
@@ -225,8 +237,10 @@ class World:
     worth: dict = field(default_factory=dict)
     usage: dict = field(default_factory=lambda: dict.fromkeys(DEFAULT_LIMITS, 0))
     tick_count: int = 0
+    rng_draw_counts: Counter = field(init=False, repr=False, compare=False)
 
-
+    def __post_init__(self):
+        self.rng_draw_counts = _rng_draw_counts(self.rng_log)
 
 
 def resources(source):
@@ -296,7 +310,7 @@ def _normalize_binding(binding):
 
 def _normalize_registry(registry):
     """Plain collections register IDs as unbound; a dict maps each ID to
-    its binding (see SPEC section 4.23)."""
+    its binding (see BRIEF_S1.md section 1.1)."""
     result = {}
     if registry is None:
         return result
@@ -528,6 +542,8 @@ class Statement:
     end: int = 0
     exported: bool = False
     has_else: bool = False
+    repeat_index: str | None = None
+    proposal_index: tuple | None = None
 
 
 class NamedArguments(list):
@@ -903,6 +919,7 @@ class Parser:
     def statement(self, in_amend):
         first = self.current
         has_else = False
+        repeat_index = proposal_index = None
         kind = first.text
         self.index += 1
         if kind == "export":
@@ -1041,6 +1058,9 @@ class Parser:
                 args += (self.block(first, in_amend),)
         elif kind == "repeat" or kind == "tick" and self.current.kind != "{":
             count = self.expr()
+            if kind == "repeat" and self.current.text == "as":
+                self.word("as")
+                repeat_index = self.word()
             opening = self.current
             self.take("{")
             body = self.block(first, in_amend)
@@ -1074,6 +1094,10 @@ class Parser:
             actor = self.word()
             self.word("as")
             args = (expression, actor, self.word())
+            if self.current.kind == "[":
+                self.take("[")
+                proposal_index = self.expr()
+                self.take("]")
         elif kind in ("promote", "revive", "retract"):
             pid = self.word()
             self.word("when")
@@ -1152,7 +1176,8 @@ class Parser:
             text = _NEWLINE.split(self.source[start:], maxsplit=1)[0].strip()
             raise ProgramError(f"line {first.line}: unknown statement: {text}", **_position(self.source, first))
         return Statement(first.line, self.raw(first), kind, args, first.column, first.start,
-                         self.tokens[self.index - 1].end, has_else=has_else)
+                         self.tokens[self.index - 1].end, has_else=has_else,
+                         repeat_index=repeat_index, proposal_index=proposal_index)
 
 
 def _patch(statement):
@@ -1240,7 +1265,8 @@ def _definition_statement(stmt, funcs=()):
     if kind == "on":
         return f"on {a[0]} {_definition_block(a[1], funcs)}"
     if kind in ("propose", "invent"):
-        return f"{kind} {render_expr(a[0])} by {a[1]} as {a[2]}"
+        suffix = f"[{render_expr(stmt.proposal_index)}]" if stmt.proposal_index else ""
+        return f"{kind} {render_expr(a[0])} by {a[1]} as {a[2]}{suffix}"
     if kind in ("promote", "revive", "retract"):
         minimum = "" if a[1] is None else " >= " + render_expr(a[1])
         proofs = ", ".join(f"{p}(#{n})" if p == "log_ref" else f"{p}({n})" for p, n in a[2])
@@ -1271,7 +1297,8 @@ def _definition_statement(stmt, funcs=()):
     if kind in ("tick", "setup", "author"):
         return kind + " " + _definition_block(a[0], funcs)
     if kind == "repeat":
-        return f"repeat {render_expr(a[0])} {_definition_block(a[1], funcs)}"
+        binding = f" as {stmt.repeat_index}" if stmt.repeat_index else ""
+        return f"repeat {render_expr(a[0])}{binding} {_definition_block(a[1], funcs)}"
     raise ProgramError(f"unsupported definition body statement: {kind}")
 
 
@@ -1537,6 +1564,8 @@ def evaluate(node, world, borrows=None, env=None, *, condition=False, checker=No
         values = () if kind == "listof" else tuple(child(e) for e in _operands(node))
         rows = _relations(checker, world, line)[value]
         if kind == "listof":
+            if len(checker.columns[value]) > 1:
+                return sorted(map(_value_text, rows.values()))
             return [row[0] for row in sorted(rows.values(), key=lambda r: _value_text(r[0]))]
         return _row_key(values) in rows
     if kind == "field":
@@ -1645,7 +1674,8 @@ def evaluate(node, world, borrows=None, env=None, *, condition=False, checker=No
         if condition:
             return result
         world.rng_state[key] = state
-        draw = 1 + sum(1 for entry in world.rng_log if entry["seed"] == seed)
+        world.rng_draw_counts[seed] += 1
+        draw = world.rng_draw_counts[seed]
         world.rng_log.append({"seed": seed, "draw": draw, "value": result, "line": line})
         return result
     if kind in ("int", "bool", "str", "rule"):
@@ -2160,32 +2190,53 @@ class _ClauseEvaluation:
             raise LimitError("worker step budget exhausted", line=line)
 
 
+def _atom_lookup(target, args, bound, rows, indexes):
+    columns = []
+    terms = []
+    for column, (kind, _, term) in enumerate(args):
+        if kind == "rule" and term not in bound:
+            continue
+        columns.append(column)
+        terms.append((kind, term))
+    if not columns:
+        items = rows[target].items()
+        return lambda env: items
+
+    signature = target, tuple(columns)
+    if signature not in indexes:
+        project = operator.itemgetter(*columns)
+        buckets = {}
+        for key, row in rows[target].items():
+            buckets.setdefault(project(key), []).append((key, row))
+        indexes[signature] = buckets
+    buckets = indexes[signature]
+    if len(terms) == 1:
+        kind, term = terms[0]
+        if kind == "rule":
+            return lambda env: buckets.get(_value_key(env[term]), ())
+        matches = buckets.get(_value_key(term), ())
+        return lambda env: matches
+    return lambda env: buckets.get(tuple(_value_key(env[term] if kind == "rule" else term)
+                                         for kind, term in terms), ())
+
+
 def _clause_candidates(clause, rows, snapshot, context):
     name, head, pos, neg, guards = clause
-    funcs, ctors, remaining, additions = context
+    funcs, ctors, remaining, additions, stable_indexes, heads = context
     worker = _ClauseEvaluation(funcs, ctors, remaining)
     candidates = {}
+    local_indexes = {}
+    bound = set()
 
-    indexes = {}
+    def lookup(target, args):
+        indexes = local_indexes if target in heads or stable_indexes is None else stable_indexes
+        return _atom_lookup(target, args, bound, rows, indexes)
 
-    def matching_rows(target, args, env):
-        columns = []
-        values = []
-        for column, (kind, _, term) in enumerate(args):
-            if kind == "rule" and (term == "_" or term not in env):
-                continue
-            columns.append(column)
-            values.append(_value_key(env[term] if kind == "rule" else term))
-        if not columns:
-            return rows[target].items()
-        signature = target, tuple(columns)
-        if signature not in indexes:
-            buckets = {}
-            for key, row in rows[target].items():
-                projection = tuple(key[i] for i in columns)
-                buckets.setdefault(projection, []).append((key, row))
-            indexes[signature] = buckets
-        return indexes[signature].get(tuple(values), ())
+    positive = []
+    for target, args in pos:
+        positive.append(lookup(target, args))
+        bound.update(term for kind, _, term in args if kind == "rule" and term != "_")
+    negative = [(args, lookup(target, args)) for target, args in neg]
 
     def joins(index, env, fresh):
         if index == len(pos):
@@ -2193,7 +2244,7 @@ def _clause_candidates(clause, rows, snapshot, context):
                 yield env
             return
         target, args = pos[index]
-        for key, row in matching_rows(target, args, env):
+        for key, row in positive[index](env):
             binding = _join_row(args, row, env)
             if binding is not None:
                 # Count a row path on its first appearance, including wildcard matches.
@@ -2205,8 +2256,8 @@ def _clause_candidates(clause, rows, snapshot, context):
     error = None
     try:
         for env in joins(0, {}, False):
-            if any(any(_join_row(args, row, env) is not None for _, row in matching_rows(target, args, env))
-                   for target, args in neg):
+            if any(any(_join_row(args, row, env) is not None for _, row in matches(env))
+                   for args, matches in negative):
                 continue
             if not all(evaluate(g, snapshot, env=env, condition=True, checker=worker) for g in guards):
                 continue
@@ -2255,10 +2306,12 @@ def _relations(checker, world, line):
         layer = {**rows, **{name: rows[name].copy() for name in heads}}
         if snapshot is None and any(clause[-1] for clause in clauses):
             snapshot = _worker_snapshot(checker, world)
+        # Only completed predicates are stable across rounds. Parallel clauses own their indexes.
+        stable_indexes = {} if checker.executor is None else None
         additions = None
         while True:
             remaining = checker.limits["steps"] - world.usage["steps"]
-            context = checker.funcs, checker.ctors, remaining, additions
+            context = checker.funcs, checker.ctors, remaining, additions, stable_indexes, heads
             results = compute(_clause_candidates, clauses, repeat(layer), repeat(snapshot),
                               repeat(context))
             pending = {name: {} for name in heads}
@@ -2280,6 +2333,22 @@ def _relations(checker, world, line):
             rows[name] = layer[name]
     checker.materialized = True
     return rows
+
+
+class _RuntimeValue(Exception):
+    """An author-time expression depends on a value chosen during execution."""
+
+
+def _world_dependent(node, columns):
+    return node[0] in ("rng", "count", "origin", "status", "call", "listof") or _is_query(node, columns)
+
+
+def _proposal_available(proposals, pid):
+    if pid in proposals:
+        return True
+    # An input-dependent repeat has a known base but unknown cardinality.
+    return any((pid[:i],) in proposals and (pid[i] != "0" or i == len(pid) - 1)
+               for i in range(len(pid) - 1, 0, -1) if pid[i:].isascii() and pid[i:].isdigit())
 
 
 class _Checker:
@@ -2314,6 +2383,8 @@ class _Checker:
         self.gate = None
         self.economy = {kind: {} for kind in _ECONOMY}
         self.bindings = ChainMap()
+        self.static_values = ChainMap()
+        self.index_checks = 0
         self.closed_names = set()
         self.closed_borrows = set()
         self.borrows = {}
@@ -2537,7 +2608,7 @@ class _Checker:
 
                 def pure(node):
                     kind, line = node[:2]
-                    if kind in ("count", "rng", "origin", "status", "call", "listof") or _is_query(node, self.columns):
+                    if _world_dependent(node, self.columns):
                         raise TypeError(f"line {line}: impure-func: {name} uses {kind}")
                     return self._expr_type(node, pure)
 
@@ -2647,11 +2718,14 @@ class _Checker:
                 raise TypeError(f"line {child.line}: {child.kind} is not allowed inside proc")
         parent, borrows = self.bindings, self.borrows
         self.bindings, self.borrows = ChainMap(bindings), {}
+        values = self.static_values
+        self.static_values = ChainMap({param: (expr, values) for (param, _), expr in zip(params, exprs)})
         self.expanding.append(name)
         try:
             with self.in_module(self.proc_owner(name)):
                 return self.check(body, inventory, proposals, context)
         finally:
+            self.static_values = values
             self.expanding.pop()
             self.closed_names.update(bindings)
             self.bindings, self.borrows = parent, borrows
@@ -2769,9 +2843,7 @@ class _Checker:
             value = _call_name(node)
             cols = _columns(self, value, line)
             if kind == "listof":
-                if len(cols) != 1:
-                    raise TypeError(f"line {line}: rule-arity: {value}")
-                return f"list[{cols[0]}]"
+                return f"list[{cols[0]}]" if len(cols) == 1 else "list[str]"
             operands = _operands(node)
             if len(cols) != len(operands):
                 raise TypeError(f"line {line}: rule-arity: {value}")
@@ -2846,11 +2918,11 @@ class _Checker:
                 raise TypeError(mismatch + "map expects a scalar result")
             return f"list[{result}]"
         if kind == "status":
-            if value not in self.active_proposals:
+            if not _proposal_available(self.active_proposals, value):
                 raise TypeError(f"line {line}: unknown-proposal: {value}")
             return "str"
         if kind == "origin":
-            if value not in self.borrows and value not in self.active_proposals:
+            if value not in self.borrows and not _proposal_available(self.active_proposals, value):
                 raise TypeError(f"line {line}: proposal unavailable: {value}")
             return "str"
         if kind == "list":
@@ -2937,14 +3009,127 @@ class _Checker:
             raise TypeError(f"line {line}: division by zero")
         return "bool" if value in ("<", "<=", ">", ">=") else required
 
-    def check_block(self, statements, inventory, proposals, context):
+    def static_value(self, expr, bindings):
+        # Resolve pure let initializers and procedure arguments in their original scope.
+        env = {}
+        for node in _walk_expr(expr):
+            kind, _, value = node[:3]
+            if _world_dependent(node, self.columns):
+                raise _RuntimeValue
+            if kind == "rule" and value in self.borrows:
+                raise _RuntimeValue
+            if kind == "rule" and value in bindings and value not in env:
+                bound = bindings[value]
+                if bound is None:
+                    raise _RuntimeValue
+                env[value] = bound if type(bound) is int else self.static_value(*bound)
+        return evaluate(expr, World(), env=env, checker=self, condition=True)
+
+    def nonnegative(self, node, bindings):
+        # Lower-bound proof for indices whose exact value depends on the world.
+        kind, _, value, *args = node
+        if kind == "rule" and value in bindings:
+            bound = bindings[value]
+            if bound is None:  # repeat counter
+                return True
+            return bound >= 0 if type(bound) is int else self.nonnegative(*bound)
+        if kind in ("rng", "count", "len"):
+            return True
+        if kind == "bin" and value in ("+", "*"):
+            return all(self.nonnegative(child, bindings) for child in args)
+        if kind == "apply" and value in self.funcs:
+            _, params, _, body = self.funcs[value].args
+            return self.nonnegative(body, {p: (arg, bindings) for (p, _), arg in zip(params, args[0])})
+        try:
+            return self.static_value(node, bindings) >= 0
+        except _RuntimeValue:
+            return False
+
+    def proposal_name(self, stmt):
+        base = stmt.args[2]
+        expr = stmt.proposal_index
+        if expr is None:
+            return base
+        if self.expr_type(expr) != "int":
+            raise TypeError(f"line {stmt.line}: proposal-index: expected int")
+        for node in _walk_expr(expr):
+            if _world_dependent(node, self.columns) or (node[0] == "rule" and node[2] in self.borrows):
+                raise TypeError(f"line {stmt.line}: proposal-index: expected pure expression")
+        try:
+            value = self.static_value(expr, self.static_values)
+        except _RuntimeValue:
+            if self.nonnegative(expr, self.static_values):
+                return (base,)
+        else:
+            if type(value) is int and value >= 0:
+                return base + str(value)
+        raise TypeError(f"line {stmt.line}: proposal-index: expected nonnegative int")
+
+    def _affine_index(self, expr, name):
+        # (slope, offset) if expr is affine in the repeat index `name`
+        # over int literals only, else None.
+        kind = expr[0]
+        if kind == "int":
+            return (0, expr[2])
+        if kind == "rule":
+            return (1, 0) if expr[2] == name else None
+        if kind == "un" and expr[2] == "-":
+            inner = self._affine_index(expr[3], name)
+            return None if inner is None else (-inner[0], -inner[1])
+        if kind == "bin" and expr[2] in ("+", "-", "*"):
+            left = self._affine_index(expr[3], name)
+            right = self._affine_index(expr[4], name)
+            if left is None or right is None:
+                return None
+            if expr[2] == "+":
+                return (left[0] + right[0], left[1] + right[1])
+            if expr[2] == "-":
+                return (left[0] - right[0], left[1] - right[1])
+            if left[0] == 0:
+                return (right[0] * left[1], right[1] * left[1])
+            if right[0] == 0:
+                return (left[0] * right[1], left[1] * right[1])
+        return None
+
+    def _symbolic_plan(self, body, name, n):
+        # Fast path for a body that is a single indexed propose whose
+        # index occurs nowhere else: one concrete check (i = 0) plus an
+        # injectivity argument covers every iteration. Anything else
+        # returns None and the caller uses the expanded check.
+        if len(body) != 1:
+            return None
+        prop = body[0]
+        if prop.kind != "propose" or prop.proposal_index is None:
+            return None
+        for node in _walk_expr(prop.args[0]):
+            if node[0] == "rule" and node[2] == name:
+                return None
+        affine = self._affine_index(prop.proposal_index, name)
+        if affine is None:
+            return None
+        slope, offset = affine
+        if slope == 0:
+            return None
+        lowest = offset if slope > 0 else slope * (n - 1) + offset
+        if lowest < 0:
+            return None
+        return (prop.args[2], slope, offset, prop)
+
+    def check_block(self, statements, inventory, proposals, context, binding=None):
         parent = self.bindings
+        values = self.static_values
+        self.static_values = values.new_child()
         self.bindings = parent.new_child()
+        if binding:
+            name, index = binding
+            self.bindings[name] = "int"
+            self.static_values[name] = index
         try:
             return self.check(statements, inventory, proposals, context)
         finally:
             self.closed_names.update(self.bindings.maps[0])
             self.bindings = parent
+            self.static_values = values
 
     def check_opposition(self, stmt):
         with _diagnostics(self.source, (stmt,)):
@@ -2982,8 +3167,9 @@ class _Checker:
             inventory = self.check_call(stmt, inventory, proposals, context)
         elif context == "author":
             if kind == "invent":
-                expr, actor, pid = args
-                if pid in proposals:
+                expr, actor, _ = args
+                pid = self.proposal_name(stmt)
+                if isinstance(pid, str) and pid in proposals:
                     raise TypeError(prefix + f"repeated proposal {pid}")
                 self.expr_type(expr, top=True)
                 self.invent_scopes[id(stmt)] = (dict(self.bindings), self.closed_names.copy(),
@@ -3023,16 +3209,20 @@ class _Checker:
                     or name in self.borrows or name in proposals):
                 raise TypeError(prefix + f"repeated-binding: {name}")
             self.bindings[name] = self.expr_type(expr)
+            captured = {node[2]: self.static_values[node[2]] for node in _walk_expr(expr)
+                        if node[0] == "rule" and node[2] in self.static_values}
+            self.static_values[name] = (expr, captured)
         elif kind == "propose":
-            expr, actor, pid = args
-            if pid in proposals:
+            expr, actor, _ = args
+            pid = self.proposal_name(stmt)
+            if isinstance(pid, str) and pid in proposals:
                 raise TypeError(prefix + f"repeated proposal {pid}")
             self.expr_type(expr, top=True)
             self.actor(stmt, actor)
             proposals[pid] = False
         elif kind in ("promote", "revive", "retract", "enact", "quarantine"):
             pid = args[0]
-            if pid not in proposals:
+            if not _proposal_available(proposals, pid):
                 raise TypeError(prefix + f"proposal unavailable: {pid}")
             if kind in ("promote", "revive", "retract"):
                 minimum = args[1]
@@ -3047,7 +3237,7 @@ class _Checker:
                         raise TypeError(prefix + f"invalid threshold: {digits}")
                 if kind != "retract":
                     proposals[pid] = True
-            elif kind == "enact" and not proposals[pid]:
+            elif kind == "enact" and not proposals.get(pid):
                 raise TypeError(prefix + f"implicit-conversion: {pid} is a Proposal, not a Fact (promote it first)")
         elif kind == "forge":
             recipe, actor = args
@@ -3135,7 +3325,41 @@ class _Checker:
                 raise TypeError(prefix + "repeat-count: negative literal")
             before = None if inventory is None else inventory.copy()
             inside = proposals.copy()
-            after = self.check_block(body, inventory, inside, "tick")
+            if stmt.repeat_index:
+                name = stmt.repeat_index
+                if self.visible_rule(name) or name in self.borrows or name in proposals:
+                    raise TypeError(prefix + f"repeated-binding: {name}")
+                indexed = any(child.proposal_index or child.kind == "call" for child in _walk_body(body))
+                if indexed:
+                    try:
+                        # Computed negatives fail at runtime and execute no iterations.
+                        n = max(0, self.static_value(count, self.static_values))
+                    except _RuntimeValue:
+                        n = None
+                    if n is not None and max(1, n) <= DEFAULT_LIMITS["steps"] - self.index_checks:
+                        plan = self._symbolic_plan(body, name, n) if n >= 1 else None
+                        if plan is not None:
+                            base, slope, offset, prop = plan
+                            self.index_checks += max(1, n)
+                            inventory = self.check_block(body, inventory, inside, "tick", (name, 0))
+                            for i in range(1, n):
+                                pid = base + str(slope * i + offset)
+                                if pid in inside:
+                                    raise TypeError(f"line {prop.line}: repeated proposal {pid}")
+                                inside[pid] = False
+                            proposals.update(inside)
+                            self.active_proposals = proposals
+                            return inventory
+                        for i in range(max(1, n)):
+                            self.index_checks += 1
+                            inventory = self.check_block(body, inventory, inside, "tick", (name, i))
+                        if n:
+                            proposals.update(inside)
+                        self.active_proposals = proposals
+                        return inventory if n else before
+                after = self.check_block(body, inventory, inside, "tick", (name, None))
+            else:
+                after = self.check_block(body, inventory, inside, "tick")
             if count[0] != "int" or count[2] > 0:
                 proposals.update(inside)
             self.active_proposals = proposals
@@ -3315,6 +3539,14 @@ def _validate_generation(generated, seed_value, world, env, checker, child):
         raise GenerationError(str(exc)) from exc
 
 
+def _indexed_name(stmt, checker, env):
+    # Naming is author-side work. Pure function calls in an ID consume no world steps.
+    index = evaluate(stmt.proposal_index, World(), env=env, checker=checker, condition=True)
+    if type(index) is not int or index < 0:
+        raise TypeError(f"line {stmt.line}: proposal-index: expected nonnegative int")
+    return stmt.args[2] + str(index)
+
+
 def _execute_author(child, world, provider, env, checker):
     entry = {"line": child.line, "statement": child.raw, "provider": provider.name}
     if child.kind == "narrate":
@@ -3328,6 +3560,8 @@ def _execute_author(child, world, provider, env, checker):
                                          **_position(checker.source, child))
     elif child.kind == "invent":
         expr, actor, pid = child.args
+        if child.proposal_index:
+            pid = _indexed_name(child, checker, env)
         if pid in world.proposals:
             raise ProgramError(f"line {child.line}: repeated proposal {pid}")
         seed_rendered = render_expr(expr)
@@ -3335,6 +3569,7 @@ def _execute_author(child, world, provider, env, checker):
         validation_world.usage = world.usage.copy()
         validation_world.rng_state = world.rng_state.copy()
         validation_world.rng_log = world.rng_log.copy()
+        validation_world.rng_draw_counts = world.rng_draw_counts.copy()
         seed_value = evaluate(expr, world, env=env, checker=checker)
         proposal = Proposal(seed_rendered, actor, child.line, value=seed_value,
                             origin="author", generated=True, provider=provider.name)
@@ -3397,12 +3632,16 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
             raise TypeError(f"line {stmt.line}: repeat-count: expected int")
         if count < 0:
             raise ProgramError(f"line {stmt.line}: repeat-count: negative count {count}")
-        for _ in range(count):
+        for i in range(count):
+            local = env.copy()
+            if stmt.repeat_index:
+                local[stmt.repeat_index] = i
+                local.mentions[stmt.repeat_index] = ()
             steps = world.usage["steps"]
             _execute(body, world, events, witnesses, backing, numbered_instances, checker,
-                     provider, borrows, env.copy())
+                     provider, borrows, local)
             # An empty expansion has no effects and will stay empty.
-            if steps == world.usage["steps"]:
+            if steps == world.usage["steps"] and (not stmt.repeat_index or not body):
                 break
         return
     if stmt.kind in ("limits", "requires", "version", "on"):
@@ -3485,6 +3724,8 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
         env.mentions[name] = mentions
     elif stmt.kind == "propose":
         expr, actor, pid = stmt.args
+        if stmt.proposal_index:
+            pid = _indexed_name(stmt, checker, env)
         if pid in world.proposals:
             raise ProgramError(f"line {line}: repeated proposal {pid}")
         world.proposals[pid] = Proposal(
@@ -3671,6 +3912,8 @@ def _statement_expressions(stmt):
     args = stmt.args
     if stmt.kind == "func":
         return args[-1:]
+    if stmt.proposal_index:
+        return (args[0], stmt.proposal_index)
     if stmt.kind in ("if", "repeat", "propose", "invent"):
         return args[:1]
     if stmt.kind == "let":
@@ -3742,6 +3985,7 @@ def _check_type_replacement(checker, candidate):
         scopes, borrows, context, inventory, proposals = checker.flow_inputs[id(remaining[0])]
         probe = copy(candidate)
         probe.bindings = ChainMap(*(m.copy() for m in scopes.maps))
+        probe.static_values = ChainMap({k: v for k, v in env.items() if type(v) is int})
         probe.borrows = borrows.copy()
         probe.closed_names = checker.closed_names.copy()
         probe.closed_borrows = checker.closed_borrows.copy()
@@ -3893,7 +4137,8 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
         )
         world.snapshots[patch.id] = {name: deepcopy(getattr(world, name))
                                      for name in ("inventory", "proposals", "facts", "errors", "log",
-                                                  "fact_provenance", "resource_provenance", "rng_state", "rng_log", "usage",
+                                                  "fact_provenance", "resource_provenance", "rng_state", "rng_log",
+                                                  "rng_draw_counts", "usage",
                                                   "sources", "worth", "recipes", "gate", "tick_count")}
         checker.definition_hashes.update(hashes)
         checker.definition_records = records

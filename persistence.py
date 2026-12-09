@@ -211,6 +211,9 @@ def _convert(value, schema, encode):
         fields = _SNAPSHOT if schema == "snapshot" else _RECORDS[schema]
         if encode and schema != "snapshot":
             value = vars(_type(value, schema))
+        if encode and schema in (World, "snapshot"):
+            # Draw counts are derived from rng_log and omitted from format 1.
+            value = {k: v for k, v in value.items() if k != "rng_draw_counts"}
         if not encode and schema is Proposal and isinstance(value, dict):
             if value.keys() == fields.keys() - {"material_mentions", "generation_failed"}:
                 reasons = _type(value["reasons"], list)
@@ -225,6 +228,8 @@ def _convert(value, schema, encode):
                 value = dict(value, recipes={}, worth={}, sources={})
         _keys(value, fields)
         data = {k: _convert(value[k], field, encode) for k, field in fields.items()}
+        if not encode and schema == "snapshot":
+            data["rng_draw_counts"] = cardinal._rng_draw_counts(data["rng_log"])
         return schema(**data) if not encode and schema != "snapshot" else data
     kind, args = get_origin(schema), get_args(schema)
     if kind is Counter or schema == _ROW_MAP:
@@ -273,7 +278,7 @@ def _binding_json(binding):
 
     None stays None (unbound); a dict keeps a sorted ``about`` list and an
     optional ``expression``. Plain registrations keep the v1 string forms,
-    so old replay logs remain valid (SPEC section 4.23)."""
+    so old replay logs remain valid (BRIEF_S1.md section 1.6)."""
     if binding is None:
         return None
     _type(binding, dict)

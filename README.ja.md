@@ -117,6 +117,27 @@ quarantine e1 because "foreign-entity: no provenance in this world"
 revive e1 when evidence >= 2 with witness(ren), log_ref(#salvage-log)
 ```
 
+
+## 提案のライフサイクル
+
+すべての提案は下の状態機械を通ってだけ移動します。図は SPEC §4.6 の規範的な遷移表（§4.24 で追加された `retracted` 状態を含む）をそのまま映したもので、表が許さない遷移は含みません。検証に失敗した場合はエラーとして記録され、実行は続きます。削除への遷移は存在しません。
+
+```mermaid
+stateDiagram-v2
+    [*] --> proposed: propose / invent
+    proposed --> promoted: promote — verification passes
+    proposed --> quarantined: promote — verification fails
+    proposed --> quarantined: quarantine
+    quarantined --> promoted: revive — verification passes
+    quarantined --> quarantined: revive — verification fails
+    quarantined --> quarantined: quarantine (reason appended)
+    promoted --> promoted: enact (state unchanged)
+    promoted --> promoted: retract — gate fails, fact stays
+    promoted --> retracted: retract — gate passes
+    retracted --> promoted: revive with new evidence — verification passes
+    retracted --> quarantined: revive — verification fails
+```
+
 ## クイックスタート
 
 必要なもの：Python 3.11+（標準ライブラリのみ、依存なし）。
@@ -166,7 +187,7 @@ AIモデルによるレビューも受けています。「AIの出力を鵜呑�
 | `scenarios/*.cardl` | 例示プログラム。各ファイルがそのまま適合テストを兼ねる |
 | `test_*.py`、`selftest.py`（リポジトリ直下） | インタプリタのテスト群 |
 | `run_scenarios.py` | 上のクイックスタートで使うシナリオランナー |
-| `docs/SPEC.md` | 言語仕様（v9.0、日本語） |
+| `docs/SPEC.md` | 言語仕様（v9.2、日本語） |
 | `docs/PHILOSOPHY.md` | 仕様が従う思想（日本語） |
 
 ## 現在の位置づけ
@@ -200,7 +221,7 @@ quarantine → revive` の状態機械、著者時間と実行時間の分離（
 モジュール、手続き、実行制限、コレクション、tick／イベント意味論、
 そして複製世界で試行実行して失敗すれば隔離するライブパッチの経路です。
 
-仕様は v9.0 で、まだ動いています。インタプリタは性能のためでは
+仕様は v9.2 で、まだ動いています。インタプリタは性能のためでは
 なく、精読と照合のための Python 参照実装です。今の Cardinal の上に、
 壊れて困るものは載せないでください。
 

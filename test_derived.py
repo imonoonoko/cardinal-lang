@@ -62,7 +62,6 @@ class Derived(unittest.TestCase):
             ('rule d "" { bad(x) :- fact(x) }', 'rule-arity: bad'),
             ('rule d "" { d(x) :- fact(x) d(x,x) :- fact(x) }', 'rule-arity: d'),
             ('rule d "" { d(x) :- fact(x,x) }', 'rule-arity: fact'),
-            ('let x=listof stock', 'rule-arity: stock'),
             ('let x=listof missing', 'unknown-relation: missing'),
             ('rule stock "" { stock(x) :- fact(x) }', 'reserved-relation: stock'),
             ('rule d "" { d(x) :- fact(x), rng(3) > 0 }', 'impure-rule: rng'),

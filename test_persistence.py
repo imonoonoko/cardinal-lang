@@ -70,12 +70,29 @@ class PersistenceTests(unittest.TestCase):
                          p.world_hash(rollback_patch(restored, "p1")))
 
     def test_rng_continuation(self):
-        world = cardinal.run(MIXED)
-        restored = self.round_trip(world)
+        world = cardinal.run("let a = rng(7) let b = rng(3) let c = rng(7)")
+        with tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory:
+            path = Path(directory) / "draws.json"
+            p.save_world(world, path)
+            restored = p.load_world(path)
         for candidate in (world, restored):
-            cardinal.resume(candidate, "propose rng(7) by a as next")
-            self.assertEqual(candidate.rng_log[-1]["draw"], 2)
+            cardinal.resume(candidate, "let d = rng(3) let e = rng(7) let f = rng(5)")
+            self.assertEqual([entry["draw"] for entry in candidate.rng_log], [1, 1, 2, 2, 3, 1])
+        self.assertEqual(world.rng_log, restored.rng_log)
         self.assertEqual(p.world_hash(world), p.world_hash(restored))
+
+    def test_rng_trial_and_persisted_rollback(self):
+        start = "let a = rng(7)"
+        world = cardinal.run(start)
+        cardinal.resume(world, "amend p layer L2 by gm origin user { let b = rng(7) let c = rng(3) }")
+        self.assertEqual(world.patches["p"].status, "promoted")
+        restored = rollback_patch(self.round_trip(world), "p")
+        continuation = "let d = rng(7) let e = rng(3)"
+        control = cardinal.run(start)
+        for candidate in (control, restored, world):
+            cardinal.resume(candidate, continuation)
+        self.assertEqual(restored.rng_log, control.rng_log)
+        self.assertEqual([entry["draw"] for entry in world.rng_log], [1, 2, 1, 3, 2])
 
     def test_replay(self):
         world, log = p.run_with_replay(scenario("author_quest"), witnesses={"z": {"about": ("q1",)}, "milla": {"about": ("q1",)}},

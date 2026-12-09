@@ -6,7 +6,7 @@ host application — a game mod, for example — can embed and drive through its
 own loop. `demo_space.py` shows a complete embedding in a tiny station
 scenario and runs standalone:
 
-    python3 demo_space.py
+    python3 demo_space.py   # run from this directory (host-examples/mod)
 
 `SPEC.md` in this folder describes the core's contract.
 

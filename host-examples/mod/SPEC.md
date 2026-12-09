@@ -14,6 +14,8 @@ MOD 化しても次の原則は不変とする。
 4. **AI はランタイムではなく著者**（自律原則）：コアは著者ゲートとしてゲーム側へ埋め込む。世界は AI が居なくても回る。コアは常駐推論ではなく、提案が来た時にだけ判定する受動部品である。
 5. **正準は Unison 側**（言語原則）：本家 Cardinal では検証ロジックの正本は Unison 側に置く。本 MOD の Python コア（`cardinal_core.py`）は、他ゲームへ埋め込むための移植鏡像であり、正本 sim（`sim/world.py` の `validate`／`validate_rule`、`sim/bridge.py` の適用プロトコル）と同一判定になることをテストで照合する。判定が食い違う場合は正本 sim／Unison 側を正とし、コア側を直す。
 
+   なお、本リポジトリには正本 sim／Unison は同梱されない。公開側の参照実装は本家の `cardinal.py` と本フォルダの `cardinal_core.py` であり、以下 §4〜§6 の sim 参照は、開発tree側の正本との対応を示すものとして読む。照合テスト（次節の `test_core.py`）は開発tree側にある。
+
 ## 2. 層分離
 
 ```
@@ -219,13 +221,13 @@ MOD 化しても次の原則は不変とする。
 
 ## 7. コアモジュールの構成（第2歩の成果物）
 
-`mod/cardinal_core.py`：標準ライブラリのみ・sim から import しない自己完結モジュール。
+`host-examples/mod/cardinal_core.py`（本フォルダ）：標準ライブラリのみ・sim から import しない自己完結モジュール。
 
 - 定数：`BUDGETS`、`COST_CAP`（100）、`RULE_THRESHOLD`（2）、`SIGNIFICANCE_THRESHOLD_P3_INSTANCE`（5）、`RULE_CONTEXT`。
 - 関数：`content_hash`、`make_element`、`name_error`、`rule_statement`、`validate_element`（正本 `validate` 相当）、`validate_rule`、`proposal_to_element`。
 - クラス：`Registry`（by_name／hashes／register）、`CardinalCore`（registry・npcs・rules・quarantine を保持し、`apply_proposals`（多パス確定つき）と `revive_quarantined` を提供する。正本 `bridge.apply_proposals`／`revive_quarantined` と同一のステータス・理由を返す。出力への print は行わず結果 dict で返す）。
 
-`mod/test_core.py`：正本 sim の `validate`／`validate_rule`／`apply_proposals` と同一入力で同一判定（受理可否＋理由リスト＋ステータス）になることを照合するテスト。
+`test_core.py`（開発tree側にあり、本リポジトリには同梱されない）：正本 sim の `validate`／`validate_rule`／`apply_proposals` と同一入力で同一判定（受理可否＋理由リスト＋ステータス）になることを照合するテスト。本フォルダに同梱される実行可能なデモは `demo_space.py`。
 
 ## 8. MOD 導入手順（想定）
 

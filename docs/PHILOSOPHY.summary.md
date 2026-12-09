@@ -111,9 +111,10 @@ rolled back.
 ## An honest note
 
 These beliefs state what the language is *for*. The current implementation
-enforces them only partially — see the Status section of the README, which
-lists the known gaps (evidence not yet bound to claim content, conservation
-not yet constraining outputs, thresholds and patch layers still partly
-self-declared). Where specification and philosophy disagree, philosophy
+enforces them only partially — see the Status section of the README. The
+four gaps an external review found there (S1–S4: evidence binding,
+conservation, thresholds and patch layers, fact retraction) have since
+been closed; what remains a premise rather than a guarantee is the
+honesty of the host-supplied evidence registry itself. Where specification and philosophy disagree, philosophy
 governs and the specification is fixed; where implementation and philosophy
 disagree, that is recorded as a gap, not redefined away.

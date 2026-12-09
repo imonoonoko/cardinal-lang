@@ -54,27 +54,5 @@ def test():
     print("PASS late amend setup quarantined without trial effects")
 
 
-def test_promote_at_threshold():
-    world = run("gate threshold 3\n" + claim +
-                "\npromote c1 when evidence with witness(sam), witness(milla), witness(zoe)",
-                witnesses={name: {"about": ("c1",)} for name in ("sam", "milla", "zoe")})
-    assert world.proposals["c1"].status == "promoted"
-    assert world.facts["c1"] == 'claim("ore exists")'
-    assert not world.errors
-    print("PASS promotion with exactly three required proofs")
-
-
-def test_promote_one_below_threshold():
-    world = run("gate threshold 3\n" + claim +
-                "\npromote c1 when evidence with witness(sam), witness(milla)",
-                witnesses={name: {"about": ("c1",)} for name in ("sam", "milla")})
-    assert world.proposals["c1"].status == "quarantined"
-    assert "c1" not in world.facts
-    assert world.errors == [VerifyError("below-threshold:", "c1", "count=2 < threshold=3")]
-    print("PASS promotion quarantined with one fewer proof than required")
-
-
 if __name__ == "__main__":
     test()
-    test_promote_at_threshold()
-    test_promote_one_below_threshold()

@@ -1,6 +1,6 @@
 # SPEC — Positioning (opening section, bilingual)
 
-*This file translates only the opening positioning of `SPEC.md` (v1.9).
+*This file translates only the opening positioning of `SPEC.md` (v9.2).
 The full specification is currently Japanese-only; the Japanese text is the
 original and governs. A full English translation of the SPEC is a known,
 wanted contribution — see the good-first-issues list.*
@@ -51,8 +51,9 @@ authoring time and are unreachable from the runtime loop at the type level.
 
 *Honesty note (not part of the SPEC text): principles 2, 3, and 6 state the
 design as specified. The current reference implementation enforces them
-partially — the known gaps are listed in the README's Status section
-(S1–S3) and are not softened in translation.*
+partially — the gaps an external review found (S1–S4) have since been
+closed — see the README's Status section — and the remaining limits are
+listed in `docs/known-limitations.md`. They are not softened in translation.*
 
 ---
 
@@ -89,5 +90,6 @@ partially — the known gaps are listed in the README's Status section
    隔離へ送られ、黙って捨てられない。出所は `origin of <ident>` で読める。
 
 （注記：上記は仕様としての記述です。現行の参照実装での強制は部分的であり、
-既知の不足は README の Status（S1〜S3）に明記してあります。翻訳でもこの
+外部レビューで見つかった不足（S1〜S4）は解消済みで（README の Status 参照）、
+残る制限は docs/known-limitations.md に明記してあります。翻訳でもこの
 注記を省略しません。）

@@ -11,9 +11,9 @@ Version correspondence (three different numbers, do not confuse them):
 
 | Thing | Current |
 |---|---|
-| Release (this changelog) | 0.3.0 |
-| Language specification | SPEC v9.0 (the number counts revisions of the design document; it is not a maturity claim) |
-| Program-side version declaration | `version 9.0` as accepted by the interpreter's compatibility check |
+| Release (this changelog) | 0.4.0 |
+| Language specification | SPEC v9.2 (the number counts revisions of the design document; it is not a maturity claim) |
+| Program-side version declaration | `version 9.2` as accepted by the interpreter's compatibility check |
 
 ## [Unreleased]
 
@@ -42,6 +42,44 @@ Version correspondence (three different numbers, do not confuse them):
 - (An earlier `test_primitives.py` failure around `amend` inside `view`
   was triaged and fixed; the full suite passes as of
   2026-12-06.)
+
+## [0.4.0] — 2026-12-10
+
+The reach release: SPEC v9.2, `LANGUAGE_VERSION` (9, 2). The language
+grows bulk operations and the public documents are brought back in line
+with the implementation.
+
+### Added
+
+- **`listof` works over any relation** (SPEC v9.1, §4.26): derived and
+  base relations, any arity. Multi-column results are canonical row
+  strings in codepoint order; single-column results are unchanged.
+- **Indexed repetition** (SPEC v9.2, §4.25): `repeat N as i { ... }`
+  binds the index, and proposal IDs may embed pure index expressions
+  (`q[i]`, `q[batch*40+j]`), with the same IDs the expanded form would
+  produce.
+- New public tests for both features, for the repeat-count error phase,
+  and for the symbolic ID-uniqueness check below.
+
+### Changed
+
+- **Faster checking and evaluation, semantics unchanged.** The `rng`
+  evaluator no longer rescans the draw log per draw (draw numbering,
+  values, and world hashes are identical); derivation candidate
+  generation shares indexes across the clauses of a stratum (results,
+  order, and step accounting identical); and a symbolic fast path
+  checks single-propose indexed repeats in O(1) bodies instead of
+  O(N) expansions (a 3000-iteration typecheck drops from ~71 ms to
+  ~1 ms; acceptance and first errors are unchanged, pinned by a
+  differential corpus).
+- **Documents refreshed.** `docs/SPEC.md` is the full current
+  specification (the §4.34–§4.42 sections missing from 0.3.0 are now
+  included); the completeness audit is included and re-scored against
+  v9.2 (42 implemented, 10 composite, 2 deliberately absent, 0 not
+  started — the editor-support item is now implemented via the VS Code
+  extension); `README.ja.md` gains the proposal lifecycle section;
+  stale status notes in the PHILOSOPHY summaries, the positioning
+  excerpt, and `known-limitations.md` are corrected.
 
 ## [0.3.0] — 2026-12-08
 

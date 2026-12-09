@@ -1,6 +1,6 @@
 """S1 regression checks: evidence must be bound to the proposition it supports.
 
-Covers the evidence-binding acceptance conditions: probes P1-P6, P8, P9,
+Covers BRIEF_S1.md section 5 conditions 1-3: probes P1-P6, P8, P9,
 the normal bound path, expression binding, and the registry invariants
 of section 2 (no reuse across targets, host registry never mutated).
 """

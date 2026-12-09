@@ -3,7 +3,9 @@
 One line per reference program: what it demonstrates, and the outcome
 the runner expects. Files are in `scenarios/`, plus `game_on_core.cardl`
 at the repository root. Expectations are those asserted by
-`run_scenarios.py` (and, for the `patch_*` files, `run_livepatch_demo.py`).
+`run_scenarios.py` (and, for the `patch_*` files, `run_livepatch_demo.py`;
+for `expressions.cardl`, `test_expressions.py`, which reads the file
+directly).
 
 - `aggregation.cardl` — A `func` over a list of `count()` values tallies a holder's stock, and the promote threshold itself is that computed expression; expected: the tally (2) is promoted with two bound witnesses.
 - `author_quest.cardl` — An `author` block narrates and `invent`s a quest, which is then promoted on a witness plus a log reference; expected: promoted, marked as provider-generated, narration in the log.

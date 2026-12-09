@@ -1,6 +1,6 @@
 # Known limitations
 
-The honest list, as of language v9.0 / release 0.3.0. The claims ledger in
+The honest list, as of language v9.2 / release 0.4.0. The claims ledger in
 the README says what is enforced; this file says what is not, and what is
 deliberately not attempted.
 
@@ -12,7 +12,10 @@ deliberately not attempted.
   the gate; it does not guarantee the registry itself is honest. Actor
   identity (`by <actor>`) is the author's declaration, checked against
   declarations but not authenticated. Who may register evidence, and how
-  actors are authenticated, is the project's top open item.
+  actors are authenticated, is the project's top open item: the
+  direction (a host API contract with registrar records, plus a minimal
+  language-side extension treating a registrar identical to the proposer
+  as self-evidence) has been chosen, and the specification work is next.
 
 ## Open, with the shape of the answer known
 
@@ -25,11 +28,11 @@ deliberately not attempted.
 - **LLM output is not journaled as a replay input.** A world built with an
   external generation provider can be serialized and restored, but not
   replayed from its log; replay covers deterministic providers.
-- **The completeness audit is being refreshed.** The 54-item language
-  completeness checklist was last fully scored against an older revision
-  of the specification. Rather than ship stale scores, the audit is not
-  included in this release; it will return once re-scored against the
-  current specification.
+- **The completeness audit is included in this release**
+  (`docs/completeness.md`), re-scored against SPEC v9.2 on 2026-12-10:
+  42 implemented, 10 composite, 2 deliberately absent, 0 not started.
+  Some items cite verification that lives in the development tree; the
+  audit's method section says which.
 
 ## Limits of the current implementation
 
