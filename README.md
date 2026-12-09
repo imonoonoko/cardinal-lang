@@ -132,6 +132,30 @@ quarantine e1 because "foreign-entity: no provenance in this world"
 revive e1 when evidence >= 2 with witness(ren), log_ref(#salvage-log)
 ```
 
+## Proposal lifecycle
+
+Every proposal moves through the state machine below — and only through
+it. The diagram mirrors the normative transition table in SPEC §4.6
+(including the `retracted` state added in §4.24); it contains no
+transition the table does not allow. A failed verification is recorded
+as an error and execution continues; there is no delete transition.
+
+```mermaid
+stateDiagram-v2
+    [*] --> proposed: propose / invent
+    proposed --> promoted: promote — verification passes
+    proposed --> quarantined: promote — verification fails
+    proposed --> quarantined: quarantine
+    quarantined --> promoted: revive — verification passes
+    quarantined --> quarantined: revive — verification fails
+    quarantined --> quarantined: quarantine (reason appended)
+    promoted --> promoted: enact (state unchanged)
+    promoted --> promoted: retract — gate fails, fact stays
+    promoted --> retracted: retract — gate passes
+    retracted --> promoted: revive with new evidence — verification passes
+    retracted --> quarantined: revive — verification fails
+```
+
 ## Quick start
 
 Requirements: Python 3.11+ (standard library only, no dependencies).
