@@ -1,21 +1,22 @@
 # Known limitations
 
-The honest list, as of language v9.2 / release 0.4.0. The claims ledger in
+The honest list, as of language v9.3 / release 0.5.0. The claims ledger in
 the README says what is enforced; this file says what is not, and what is
 deliberately not attempted.
 
 ## Open by design decision still to make
 
-- **The host boundary is not specified yet.** Verification starts from
-  registries — witnesses, events, backing — supplied by the host. Cardinal
-  guarantees that, given a registry, nothing becomes a fact without passing
-  the gate; it does not guarantee the registry itself is honest. Actor
-  identity (`by <actor>`) is the author's declaration, checked against
-  declarations but not authenticated. Who may register evidence, and how
-  actors are authenticated, is the project's top open item: the
-  direction (a host API contract with registrar records, plus a minimal
-  language-side extension treating a registrar identical to the proposer
-  as self-evidence) has been chosen, and the specification work is next.
+- **The host boundary is specified, but the registry's honesty is still
+  a premise.** Verification starts from registries — witnesses, events,
+  backing — supplied by the host. Since v9.3 a registration can record
+  its registrar, a registration whose registrar is the proposer does not
+  count as independent evidence, and the host contract (registration
+  only through authenticated paths, registrar recorded truthfully,
+  registration kept separate from the authoring side) is written down
+  in SPEC §4.38. What no version of this can guarantee is that the
+  registry itself is honest, or that a declared actor (`by <actor>`)
+  is who it claims to be: authentication strengthens "who said it",
+  never "whether it is true".
 
 ## Open, with the shape of the answer known
 

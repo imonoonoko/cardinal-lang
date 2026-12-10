@@ -68,7 +68,7 @@ class CapabilityError(ProgramError):
     """The host did not grant every capability required by the program."""
 
 
-LANGUAGE_VERSION = (9, 2)
+LANGUAGE_VERSION = (9, 3)
 _EFFECT_BY_KIND = {
     "author": "author", "narrate": "author", "invent": "author",
     "forge": "forge", "transfer": "forge", "discard": "forge", "draw": "forge",
@@ -293,7 +293,7 @@ def _claim_matches(pattern, value):
 
 def _normalize_binding(binding):
     """A registry binding is None (unbound) or a dict with a required
-    ``about`` tuple of target IDs and an optional ``expression`` string."""
+    ``about`` tuple of target IDs and optional expression, claim and registrar fields."""
     if not isinstance(binding, dict):
         return None
     about = binding.get("about")
@@ -302,6 +302,8 @@ def _normalize_binding(binding):
     if isinstance(about, str):
         about = (about,)
     result = {"about": tuple(about), "expression": binding.get("expression")}
+    if "registrar" in binding:
+        result["registrar"] = binding["registrar"]
     if "claim" in binding:
         _validate_claim(binding["claim"])
         result["claim"] = deepcopy(binding["claim"])
@@ -326,7 +328,7 @@ def _normalize_registry(registry):
 def _normalize_backing(backing):
     """backing maps a target name to (source ID, binding). A plain string
     value is an unbound registration; a dict value carries ``source`` plus
-    the binding fields (``about`` / ``expression``)."""
+    the binding fields."""
     result = {}
     if not backing:
         return result
@@ -420,7 +422,7 @@ def verify(pid, actor, evidence, threshold, world, witnesses, events, backing, *
             if name not in backing:
                 return VerifyError("missing-evidence:", pid, name), ()
             resolved, binding = backing[name]
-            if resolved == actor:
+            if resolved == actor or (binding is not None and binding.get("registrar") == actor):
                 return VerifyError("self-evidence:", pid, resolved), ()
             error = _binding_error(pid, name, binding, target_expression, target_value)
             if error:
@@ -428,9 +430,9 @@ def verify(pid, actor, evidence, threshold, world, witnesses, events, backing, *
         elif kind == "witness":
             if name not in witnesses:
                 return VerifyError("missing-evidence:", pid, name), ()
-            if name == actor:
-                return VerifyError("self-evidence:", pid, name), ()
             binding = witnesses[name]
+            if name == actor or (binding is not None and binding.get("registrar") == actor):
+                return VerifyError("self-evidence:", pid, name), ()
             error = _binding_error(pid, name, binding, target_expression, target_value)
             if error:
                 return error, ()

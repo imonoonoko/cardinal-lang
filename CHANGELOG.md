@@ -11,9 +11,9 @@ Version correspondence (three different numbers, do not confuse them):
 
 | Thing | Current |
 |---|---|
-| Release (this changelog) | 0.4.0 |
-| Language specification | SPEC v9.2 (the number counts revisions of the design document; it is not a maturity claim) |
-| Program-side version declaration | `version 9.2` as accepted by the interpreter's compatibility check |
+| Release (this changelog) | 0.5.0 |
+| Language specification | SPEC v9.3 (the number counts revisions of the design document; it is not a maturity claim) |
+| Program-side version declaration | `version 9.3` as accepted by the interpreter's compatibility check |
 
 ## [Unreleased]
 
@@ -42,6 +42,32 @@ Version correspondence (three different numbers, do not confuse them):
 - (An earlier `test_primitives.py` failure around `amend` inside `view`
   was triaged and fixed; the full suite passes as of
   2026-12-06.)
+
+## [0.5.0] — 2026-12-10
+
+The host-boundary release: SPEC v9.3, `LANGUAGE_VERSION` (9, 3). The
+project's top open item — who may register evidence — gets its first
+specified answer, without changing the meaning of any existing
+registry or program.
+
+### Added
+
+- **Registrar records** (SPEC §4.1): a bound evidence registration may
+  declare a `registrar` — who registered it. The field is optional,
+  is preserved through save/restore and replay, and existing
+  registries without it behave exactly as before.
+- **Registrar self-evidence rule** (SPEC §4.23): a registration whose
+  declared registrar is the proposer (or the patch actor, for amend)
+  no longer counts as independent evidence, closing the alias route
+  around the self-evidence rule. Registrations without a declared
+  registrar are judged as before.
+- **Host contract** (SPEC §4.38): registration only through
+  authenticated paths, truthful registrar recording, and separation
+  of the registration path from the authoring side are now written
+  down as host responsibilities. What this does not guarantee is
+  stated just as plainly: the registry's honesty and actor identity
+  remain host premises — authentication strengthens "who said it",
+  never "whether it is true".
 
 ## [0.4.0] — 2026-12-10
 

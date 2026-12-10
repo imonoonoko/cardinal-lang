@@ -277,7 +277,7 @@ def _binding_json(binding):
     """Normalize a registry binding to its replay-log JSON form.
 
     None stays None (unbound); a dict keeps a sorted ``about`` list and an
-    optional ``expression``. Plain registrations keep the v1 string forms,
+    optional expression, claim and registrar fields. Plain registrations keep the v1 string forms,
     so old replay logs remain valid (BRIEF_S1.md section 1.6)."""
     if binding is None:
         return None
@@ -288,6 +288,8 @@ def _binding_json(binding):
     if isinstance(about, str):
         about = (about,)
     result = {"about": sorted(_type(item, str) for item in about)}
+    if "registrar" in binding:
+        result["registrar"] = _type(binding["registrar"], str)
     if "claim" in binding:
         cardinal._validate_claim(binding["claim"])
         result["claim"] = deepcopy(binding["claim"])

@@ -1,7 +1,7 @@
 # Cardinal言語 完全性チェックリストと革新性の棚卸し（2026-12-06 初版／2026-12-09 再採点）
 
 目的：ユーザーの追加要件「プログラミング言語に必要な事を抜かさないように、かつ革新的な言語として」を受け、(1) 言語として必要な要素の網羅チェックと Cardinal の現状分類、(2) 革新性として主張できる要素の棚卸し、を行う。
-方法：SPEC.md（v9.2）、PHILOSOPHY.md、および本リポジトリの実装（cardinal.py 4235行、livepatch.py、persistence.py、formatter.py、repl.py、mod_runtime.py）とテスト群（test_*.py 39本、run_scenarios 等、全件 PASS を再採点時に実測）を照合した。なお、#6・#11・#24・#25・#30・#32・#33・#43・#44・#45・#51 の根拠には開発treeにのみ存在するテスト・ファイル（test_intentional_limits、test_error_semantics、library_manifest.py、test_no_io、test_api_surface、test_no_debugger、test_no_assert、crosscheck_sim、gen_docs.py、gemini_provider.py 等）が含まれ、これらは本リポジトリには同梱されない。
+方法：SPEC.md（v9.3）、PHILOSOPHY.md、および本リポジトリの実装（cardinal.py 4237行、livepatch.py、persistence.py、formatter.py、repl.py、mod_runtime.py）とテスト群（test_*.py 39本、run_scenarios 等、全件 PASS を再採点時に実測）を照合した。なお、#6・#11・#24・#25・#30・#32・#33・#43・#44・#45・#51 の根拠には開発treeにのみ存在するテスト・ファイル（test_intentional_limits、test_error_semantics、library_manifest.py、test_no_io、test_api_surface、test_no_debugger、test_no_assert、crosscheck_sim、gen_docs.py、gemini_provider.py 等）が含まれ、これらは本リポジトリには同梱されない。
 時点：再開キュー第1〜6歩、統合キュー N1〜N11、残件キュー P1・S1・S2・S4、T系（文法の形式的定義・字句規則）、U1〜U7（計算機能強化）、修正キュー R1 が全て完了し、SPEC は v9.0（LANGUAGE_VERSION (9,0)）。本書の分類はこの現行実態に基づく。旧版（SPEC v0.5 基準、第3歩完了時点）との評点対照は第1部の末尾に残す。本書の再採点自体が、CLAUDE_REVIEW_20261206 の提言「チェックリストも現行版に更新」の実施である。
 
 分類の凡例：
@@ -122,7 +122,7 @@
 | 53 | 世界宣言（world／actor／rule） | 実装済み | 宣言部は world／actor／rule に recipe／worth／source／gate／type／func まで拡大（SPEC §2.2）。宣言がパラメータ定義の唯一の場所（信条4） | パラメータは宣言部でのみ定義でき実行時に変更できない |
 | 54 | enact（Fact の消費位置） | 実装済み | promote／revive を経ない enact は implicit-conversion として型エラー。retracted への enact は invalid-state:（§4.6） | 「事実を使う」行為にも位置と検査がある |
 
-### 集計（2026-12-10 再採点、SPEC v9.2 基準）
+### 集計（2026-12-10 再採点、SPEC v9.2 基準。v9.3 のホスト境界実装で評点は不変）
 
 | 分類 | 件数 | 項目 |
 |---|---|---|
@@ -284,4 +284,4 @@
 
 ### 残っている実質的な課題（本書の分類からの抜粋）
 
-- 複合分類の10件（6・11・18・19・24・30・32・37・43・45）は、実装済み部分と「思想上持たない」部分の併記であり、未着手とは異なる。チェックリストの外側では、ホスト境界（証拠の登録者・actor の認証）が最優先の未決事項として残る（方向は決定済み、仕様化はこれから）。
+- 複合分類の10件（6・11・18・19・24・30・32・37・43・45）は、実装済み部分と「思想上持たない」部分の併記であり、未着手とは異なる。チェックリストの外側では、ホスト境界（証拠の登録者・actor の認証）が最優先事項として残る。登録者（registrar）の記録と、登録者＝提案者の登録を自己証拠として数えない最小形は v9.3 で仕様化・実装済み。登録簿自体の正直さと actor 認証は、依然としてホスト側の前提である。

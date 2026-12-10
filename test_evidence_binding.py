@@ -5,6 +5,9 @@ the normal bound path, expression binding, and the registry invariants
 of section 2 (no reuse across targets, host registry never mutated).
 """
 import copy
+import unittest
+
+import persistence
 
 from cardinal import run
 
@@ -20,6 +23,39 @@ def bound(*ids, **extra):
 
 def codes(world, pid="c1"):
     return [e.code for e in world.errors if e.proposal == pid]
+
+
+class RegistrarTests(unittest.TestCase):
+    def test_named_witnesses_and_legacy_registration(self):
+        source = ('propose 1 by ren as c1\n'
+                  'promote c1 when evidence >= 2 with witness(mina), witness(umi)')
+        for metadata, status in (({"registrar": "ren"}, "quarantined"), ({}, "promoted"),
+                                 ({"registrar": "clerk"}, "promoted")):
+            with self.subTest(metadata=metadata):
+                world = run(source, witnesses={name: bound("c1", **metadata)
+                                               for name in ("mina", "umi")})
+                self.assertEqual(world.proposals["c1"].status, status)
+                self.assertEqual(codes(world), ["self-evidence:"] if status == "quarantined" else [])
+
+    def test_backing_and_event_registrars_in_replay(self):
+        source = ('propose 1 by ren as c1\n'
+                  'promote c1 when evidence >= 2 with log_ref(#ev), witness(mina)\n'
+                  'amend patch layer L1 by ren origin ai with backing(doc), witness(umi) { log "trial" }')
+        patch = bound("patch", expression='{ log "trial" }')
+        inputs = dict(events={"ev": bound("c1", registrar="ren")},
+                      witnesses={"mina": bound("c1", registrar="clerk"), "umi": patch},
+                      backing={"doc": dict(patch, source="archivist", registrar="ren")})
+        direct = run(source, **inputs)
+        self.assertEqual(direct.proposals["c1"].status, "promoted")
+        self.assertEqual(direct.patches["patch"].status, "quarantined")
+        self.assertTrue(any("self-evidence:" in reason for reason in direct.patches["patch"].reasons))
+        recorded, log = persistence.run_with_replay(source, **inputs)
+        restored = persistence.deserialize_replay_log(persistence.serialize_replay_log(log))
+        segment = restored["segments"][0]
+        for kind, name in (("events", "ev"), ("witnesses", "mina"), ("backing", "doc")):
+            self.assertEqual(segment[kind][name]["registrar"], inputs[kind][name]["registrar"])
+        for world in (recorded, persistence.replay_world(restored)):
+            self.assertEqual(persistence.world_hash(world), persistence.world_hash(direct))
 
 
 def test():
