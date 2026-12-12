@@ -32,7 +32,7 @@ class ConditionalTests(unittest.TestCase):
             if status of p == "promoted" { log "ready" }
             if status of q == "promoted" { log "ready" }
             else if status of q == "quarantined" { log "isolated" }
-        ''', witnesses={"b": {"about": ("p",)}, "zoe": {"about": ("p",)}})
+        ''', witnesses={"b": {"registrar": "b", "about": ("p",)}, "zoe": {"registrar": "zoe", "about": ("p",)}})
         self.assertEqual(world.proposals["initial"].value, "proposed")
         self.assertEqual([e["message"] for e in world.log if "message" in e], ["ready", "isolated"])
 
@@ -51,7 +51,7 @@ class ConditionalTests(unittest.TestCase):
 
     def test_rng_is_pure_and_world_is_deterministic(self):
         source = '''
-            gate threshold 1 recipe make-bar consumes ore produces bar
+            gate threshold 1 worth ore = 1 worth bar = 1 recipe make-bar consumes ore produces bar
             setup { hold a ore x1 }
             propose rng(7) by a as first
             if rng(rng(7)) == rng(rng(7)) {
@@ -64,7 +64,7 @@ class ConditionalTests(unittest.TestCase):
         world = cardinal.run(source)
         self.assertEqual(world, cardinal.run(source))
         self.assertEqual(world.inventory["a", "bar"], 1)
-        self.assertEqual(world.facts, {"q": 'quest("deliver bar")'})
+        self.assertEqual(world.facts, {})
         self.assertEqual([(e["seed"], e["draw"]) for e in world.rng_log], [(7, 1), (7, 2)])
 
     def test_condition_type_errors(self):
@@ -81,7 +81,7 @@ class ConditionalTests(unittest.TestCase):
 
     def test_unchosen_branch_has_no_effects(self):
         world = cardinal.run('''
-            gate threshold 1 recipe make-bar consumes ore produces bar
+            gate threshold 1 worth ore = 1 worth bar = 1 recipe make-bar consumes ore produces bar
             setup { hold a ore x1 }
             if true { propose count(a, ore) > 0 by a as chosen } else {
                 propose rng(7) by a as skipped
@@ -90,7 +90,7 @@ class ConditionalTests(unittest.TestCase):
             promote chosen when evidence >= 1 with material(ore)
         ''')
         self.assertEqual(set(world.proposals), {"chosen"})
-        self.assertEqual(world.proposals["chosen"].status, "promoted")
+        self.assertEqual(world.proposals["chosen"].status, "quarantined")
         self.assertNotIn(("a", "bar"), world.inventory)
         self.assertEqual(world.inventory["a", "ore"], 1)
         self.assertEqual(len(world.log), 4)
@@ -98,9 +98,9 @@ class ConditionalTests(unittest.TestCase):
 
     def test_branches_use_independent_state(self):
         source = '''
-            recipe make-bar consumes ore produces bar
+            worth ore = 1 worth bar = 1 recipe make-bar consumes ore produces bar
             setup { hold a ore x1 }
-            recipe make-blade consumes bar produces blade
+            worth blade = 1 recipe make-blade consumes bar produces blade
             if true {
                 forge make-bar by a
                 propose true by a as p
@@ -113,7 +113,7 @@ class ConditionalTests(unittest.TestCase):
         self.assertEqual(cardinal.run(source).inventory["a", "blade"], 1)
         for source in (
             source.replace('forge make-bar by a\n                propose false', 'propose false'),
-            'recipe make-bar consumes ore produces bar if false { forge make-bar by a }',
+            'worth ore = 1 worth bar = 1 recipe make-bar consumes ore produces bar if false { forge make-bar by a }',
         ):
             with self.assertRaisesRegex(cardinal.TypeError, "unbacked-forge:"):
                 cardinal.typecheck(source)
@@ -122,9 +122,9 @@ class ConditionalTests(unittest.TestCase):
 
     def test_tick_view_and_amend(self):
         source = '''
-            recipe make-bar consumes ore produces bar
+            worth ore = 1 worth bar = 1 recipe make-bar consumes ore produces bar
             setup { hold a ore x1 }
-            recipe make-scrap consumes ore produces scrap
+            worth scrap = 1 recipe make-scrap consumes ore produces scrap
             tick { view a ore as n in {
                 if n == 1 and origin of n != "" { log "borrowed" }
             } }
@@ -148,7 +148,7 @@ class ConditionalTests(unittest.TestCase):
             ("tick { if false { author {} } }", "author-effect-in-runtime:"),
             ("amend p layer L2 by a origin user { if true {} else if false { author {} } }",
              "author-effect-in-runtime:"),
-            ("recipe make-bar consumes ore produces bar view a ore as n in { if false { forge make-bar by a } }",
+            ("worth ore = 1 worth bar = 1 recipe make-bar consumes ore produces bar view a ore as n in { if false { forge make-bar by a } }",
              "borrow-violation:"),
             ("if true { view a ore as n in {} } if n > 0 {}", "condition-rule:"),
             ('view a ore as n in { if status of n == "promoted" {} }', "unknown-proposal:"),

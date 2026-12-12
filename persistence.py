@@ -39,7 +39,7 @@ def _keys(value, expected):
 
 def _header(doc, kind, payload):
     _keys(doc, ("format", "version", payload))
-    if doc["format"] != "cardinal-lang-" + kind or _type(doc["version"], int) != 1:
+    if doc["format"] != "cardinal-lang-" + kind or _type(doc["version"], int) != (2 if kind == "world" else 1):
         raise ValueError(f"unsupported {kind} format or version")
     return doc[payload]
 
@@ -52,7 +52,8 @@ def _read(text):
 _ATOMS = {"int": int, "bool": bool, "str": str, "null": type(None)}
 _PAIR = tuple[str, str]
 _ROW_MAP = dict[_PAIR, dict[str, Any]]
-_SNAPSHOT = dict(tick_count="ordinal", gate="gate", inventory=Counter[_PAIR, int], proposals=dict[str, Proposal],
+_SNAPSHOT = dict(numbered_instances=tuple[str, ...], oppositions=dict[str, tuple[str, ...]],
+                 rule_definitions=dict[str, Any], rule_dependencies=dict[str, Any], tick_count="ordinal", gate="gate", inventory=Counter[_PAIR, int], proposals=dict[str, Proposal],
                  facts=dict[str, str], errors=list[VerifyError], log=list[dict[str, Any]],
                  fact_provenance=dict[str, dict[str, Any]], resource_provenance=_ROW_MAP,
                  sources=dict[str, "source"], recipes=dict[str, "recipe"], worth=dict[str, "positive"],
@@ -221,13 +222,25 @@ def _convert(value, schema, encode):
                 value = dict(value, material_mentions=[], generation_failed=failed)
         if not encode and schema is Patch and isinstance(value, dict):
             value = {"definition_changes": [], **value}
-        if not encode and schema in (World, "snapshot") and isinstance(value, dict):
-            value = {"tick_count": 0, "gate": None, **value}
-            economy = {"recipes", "worth", "sources"}
-            if value.keys() == fields.keys() - economy:  # Pre-S2 format 1.
-                value = dict(value, recipes={}, worth={}, sources={})
         _keys(value, fields)
         data = {k: _convert(value[k], field, encode) for k, field in fields.items()}
+        if not encode and schema in (World, "snapshot"):
+            for key, quantity in data["inventory"].items():
+                record = data["resource_provenance"].get(key)
+                if record is None:
+                    if not quantity:
+                        continue
+                    record = data["resource_provenance"][key] = {"source": "unknown"}
+                if "lots" not in record:
+                    record["lots"] = ([dict(source="legacy", quantity=quantity, last_record=record.copy())]
+                                      if quantity else [])
+                lots = _type(record["lots"], list)
+                total = 0
+                for lot in lots:
+                    _type(_type(lot, dict).get("source"), str)
+                    total += _convert(lot.get("quantity"), "positive", False)
+                if total != quantity:
+                    raise ValueError("resource lot quantity differs from inventory")
         if not encode and schema == "snapshot":
             data["rng_draw_counts"] = cardinal._rng_draw_counts(data["rng_log"])
         return schema(**data) if not encode and schema != "snapshot" else data
@@ -247,7 +260,7 @@ def _convert(value, schema, encode):
 
 
 def serialize_world(world):
-    return _json({"format": "cardinal-lang-world", "version": 1,
+    return _json({"format": "cardinal-lang-world", "version": 2,
                   "world": _convert(world, World, True)})
 
 
@@ -288,6 +301,8 @@ def _binding_json(binding):
     if isinstance(about, str):
         about = (about,)
     result = {"about": sorted(_type(item, str) for item in about)}
+    if "direction" in binding:
+        result["direction"] = binding["direction"]
     if "registrar" in binding:
         result["registrar"] = _type(binding["registrar"], str)
     if "claim" in binding:
@@ -358,6 +373,7 @@ def run_with_replay(source, *, modules=None, grants=None, parallel=False, worker
 
 def resume_with_replay(world, replay_log, source, *, modules=None, grants=None, parallel=False, workers=None, **inputs):
     _segments(replay_log)
+    inputs.setdefault("numbered_instances", world.numbered_instances)
     segment = _segment(source, **inputs)
     # A fragment may fail after executing earlier statements. Commit the world
     # and its segment together so a failed continuation remains replayable.

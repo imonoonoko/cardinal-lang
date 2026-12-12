@@ -5,7 +5,7 @@ from cardinal import ProgramError, TypeError, run, typecheck
 
 class Procedures(unittest.TestCase):
     def test_forge_twice(self):
-        source = ('recipe make-blade consumes ore produces blade setup { hold smith ore x2 } call work() tick { call work() } '
+        source = ('worth ore = 1 worth blade = 1 recipe make-blade consumes ore produces blade setup { hold smith ore x2 } call work() tick { call work() } '
                   'proc work() { call forge_one() } '
                   'proc forge_one() { forge make-blade by smith }')
         world = run(source)
@@ -21,7 +21,7 @@ class Procedures(unittest.TestCase):
                 if ok { propose text by smith as p
                         promote p when evidence >= n with witness(w) }
             }
-            view smith ore as b in { if b == 1 { call report(b, true, "ready") } }''', witnesses={"w": {"about": ["p"]}})
+            view smith ore as b in { if b == 1 { call report(b, true, "ready") } }''', witnesses={"w": {"registrar": "w", "about": ["p"]}})
         self.assertEqual(world.proposals["p"].value, "ready")
         self.assertEqual(world.proposals["p"].status, "promoted")
 
@@ -81,7 +81,7 @@ class Procedures(unittest.TestCase):
         self.assertEqual(world.log[2]["narration"], "news")
         promote = " promote p when evidence >= 2 with witness(w), witness(zoe)"
         self.assertFalse(run(source + promote).facts)
-        self.assertIn("p", run(source + promote, witnesses={"w": {"about": ("p",)}, "zoe": {"about": ("p",)}}).facts)
+        self.assertIn("p", run(source + promote, witnesses={"w": {"registrar": "w", "about": ("p",)}, "zoe": {"registrar": "zoe", "about": ("p",)}}).facts)
 
     def test_amend(self):
         source = '''proc work() { propose 2 by a as p }

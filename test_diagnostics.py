@@ -62,7 +62,7 @@ class DiagnosticsTests(unittest.TestCase):
         promote = 'promote p when evidence >= 2 with witness(sam)'
         source = f'propose true by a as p\n  {promote}\n    {promote}'
         for witnesses, reason in [([], 'missing-evidence: sam'),
-                                  ({'sam': {'about': ('p',)}}, 'below-threshold: count=1 < threshold=2')]:
+                                  ({'sam': {"registrar": 'sam', 'about': ('p',)}}, 'below-threshold: count=1 < threshold=2')]:
             world = c.run(source, witnesses=witnesses)
             restored = deserialize_world(serialize_world(world))
             self.assertEqual(world_hash(restored), world_hash(world))

@@ -6,7 +6,7 @@ import persistence as p
 
 
 CLOSURE = """
-recipe first consumes b produces c
+worth a = 1 worth b = 1 worth c = 1 recipe first consumes b produces c
 recipe second consumes a produces b
 rule edge "" { edge(a,b) :- consumes(r,a,_), produces(r,b,_) }
 rule reach "" { reach(a,b) :- edge(a,b) reach(a,b) :- reach(a,c), edge(c,b) }

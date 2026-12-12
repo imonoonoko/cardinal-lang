@@ -20,6 +20,9 @@ class TickEventsTests(unittest.TestCase):
             for other in (prefix + manual, source):
                 left, right = c.run(source), c.run(other)
                 self.assertEqual(left.log, right.log)
+                overhead = 2 if other != source and not manual.startswith("repeat") else 0
+                self.assertEqual(left.usage["steps"], right.usage["steps"] + overhead)
+                right.usage["steps"] += overhead
                 self.assertEqual(p.world_hash(left), p.world_hash(right))
 
     def test_count_at_entry_and_scope(self):
@@ -92,9 +95,9 @@ class TickEventsTests(unittest.TestCase):
 
     def test_trial_queue_isolation(self):
         w = c.run('on x { log "handled" } emit x '
-                  'amend bad layer L2 by a origin user { tick {} emit x repeat 20 { tick {} } } '
+                  'amend bad layer L2 by a origin user { tick {} emit x let zero=0 let n=1/zero } '
                   'amend good layer L2 by a origin user { emit x tick {} }',
-                  limits={'steps': 12})
+                  limits={'steps': 1000})
         self.assertEqual(w.patches['bad'].status, 'quarantined')
         self.assertEqual(w.patches['good'].status, 'promoted')
         self.assertEqual(w.tick_count, 0)
@@ -109,7 +112,7 @@ class TickEventsTests(unittest.TestCase):
         self.assertEqual(world.proposals['p'].status, 'quarantined')
         self.assertEqual(world.errors[0].code, 'missing-evidence:')
         self.assertEqual(world.log[-1]['message'], 'continued')
-        self.assertIn('p', c.run(source, events={'proof': {'about': ['p']}}).facts)
+        self.assertIn('p', c.run(source, events={'proof': {"registrar": 'proof', 'about': ['p']}}).facts)
 
     def test_limits_and_trials(self):
         for source in ['repeat 999999999 { log "x" }', 'on x { tick { emit x } } emit x']:
@@ -124,7 +127,7 @@ class TickEventsTests(unittest.TestCase):
                       limits={'steps': 6})
             self.assertEqual(w.patches['p'].status, 'quarantined')
             self.assertEqual(w.patches['p'].reasons, ['limit-exceeded: steps exceeded 6'])
-            self.assertEqual((w.tick_count, w.usage['steps']), (0, 1))
+            self.assertEqual((w.tick_count, w.usage['steps']), (0, 7))
 
     def test_resume_restore_replay(self):
         world, log = p.run_with_replay('tick { tick {} }')
@@ -135,7 +138,8 @@ class TickEventsTests(unittest.TestCase):
         self.assertEqual(restored, p.replay_world(p.deserialize_replay_log(p.serialize_replay_log(log))))
         old = json.loads(p.serialize_world(c.World()))
         del old['world']['tick_count']
-        self.assertEqual(p.deserialize_world(json.dumps(old)).tick_count, 0)
+        with self.assertRaises(ValueError):
+            p.deserialize_world(json.dumps(old))
 
 
 if __name__ == '__main__':

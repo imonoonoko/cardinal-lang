@@ -1,7 +1,7 @@
 # Cardinal言語 完全性チェックリストと革新性の棚卸し（2026-12-06 初版／2026-12-09 再採点）
 
 目的：ユーザーの追加要件「プログラミング言語に必要な事を抜かさないように、かつ革新的な言語として」を受け、(1) 言語として必要な要素の網羅チェックと Cardinal の現状分類、(2) 革新性として主張できる要素の棚卸し、を行う。
-方法：SPEC.md（v9.3）、PHILOSOPHY.md、および本リポジトリの実装（cardinal.py 4237行、livepatch.py、persistence.py、formatter.py、repl.py、mod_runtime.py）とテスト群（test_*.py 39本、run_scenarios 等、全件 PASS を再採点時に実測）を照合した。なお、#6・#11・#24・#25・#30・#32・#33・#43・#44・#45・#51 の根拠には開発treeにのみ存在するテスト・ファイル（test_intentional_limits、test_error_semantics、library_manifest.py、test_no_io、test_api_surface、test_no_debugger、test_no_assert、crosscheck_sim、gen_docs.py、gemini_provider.py 等）が含まれ、これらは本リポジトリには同梱されない。
+方法：SPEC.md（v10.0）、PHILOSOPHY.md、および本リポジトリの実装（cardinal.py 4485行、livepatch.py、persistence.py、formatter.py、repl.py、mod_runtime.py）とテスト群（test_*.py 41本・304件、run_scenarios 等、全件 PASS を v10.0 同期時に実測）を照合した。評点そのものは 2026-12-10 の再採点（SPEC v9.2 基準）のままで、v9.3／v10.0 の変更で評点が動く項目はない。なお、#6・#11・#24・#25・#30・#32・#33・#43・#44・#45・#51 の根拠には開発treeにのみ存在するテスト・ファイル（test_intentional_limits、test_error_semantics、library_manifest.py、test_no_io、test_api_surface、test_no_debugger、test_no_assert、crosscheck_sim、gen_docs.py、gemini_provider.py 等）が含まれ、これらは本リポジトリには同梱されない。
 時点：再開キュー第1〜6歩、統合キュー N1〜N11、残件キュー P1・S1・S2・S4、T系（文法の形式的定義・字句規則）、U1〜U7（計算機能強化）、修正キュー R1 が全て完了し、SPEC は v9.0（LANGUAGE_VERSION (9,0)）。本書の分類はこの現行実態に基づく。旧版（SPEC v0.5 基準、第3歩完了時点）との評点対照は第1部の末尾に残す。本書の再採点自体が、CLAUDE_REVIEW_20261206 の提言「チェックリストも現行版に更新」の実施である。
 
 分類の凡例：
@@ -87,7 +87,7 @@
 
 | # | 要素 | 分類 | 現状と根拠 | Cardinal固有の形 |
 |---|---|---|---|---|
-| 36 | 言語バージョンと互換性方針 | 実装済み | N9 でプログラム側の版宣言と互換性ポリシーを実装（SPEC §4.19、test_versioning 8件）。現行は SPEC v9.0／LANGUAGE_VERSION (9,0) | 言語自体の進化と、言語内での世界の法改正（amend）は手続きを分ける |
+| 36 | 言語バージョンと互換性方針 | 実装済み | N9 でプログラム側の版宣言と互換性ポリシーを実装（SPEC §4.19、test_versioning 8件）。現行は SPEC v10.0／LANGUAGE_VERSION (10,0) | 言語自体の進化と、言語内での世界の法改正（amend）は手続きを分ける |
 | 37 | 非推奨・移行の仕組み | 移行手続き＝実装済み／自動変換＝思想上持たない | 非互換変更の手続き（major 更新、版履歴への変更点と移行手順の記録、旧 major の明示拒否）は §4.19 に定め、v2.0〜v9.0 の各改訂で実際に運用された。§4.40 に著者による移行と回帰検証を含む手続きをまとめた。版宣言だけの自動付け替えツールも持たない | amend は言語仕様変更には準用しない（意味論は手続きの外）と決定済み |
 | 38 | 層構造つきライブパッチ | 実装済み | 第4歩で回帰ゲートの実質化・層別手続き・巻き戻しを実装し §6 へ統合。必要層の静的計算（S3）と L1 証拠ゲート（§6.1）も追加（test_livepatch、test_gate_layer 7件、run_livepatch_demo） | 言語が自分で書かれた世界の法改正手続きを内蔵する（第2部の革新性 6 参照） |
 

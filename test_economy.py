@@ -25,10 +25,8 @@ class EconomyTests(unittest.TestCase):
                       "recipe r consumes ore x1 produces bar x1\n"
                       "setup { hold a ore x1 }\nforge r by a")
         self.assertEqual(world.inventory["a", "bar"], 1)
-        # Undeclared-worth materials are bound only by the recipe.
-        world = c.run("recipe r consumes ore x1 produces bar x9\n"
-                      "setup { hold a ore x1 }\nforge r by a")
-        self.assertEqual(world.inventory["a", "bar"], 9)
+        with self.assertRaisesRegex(c.TypeError, "conservation-violation: incomplete"):
+            c.run("recipe r consumes ore x1 produces bar x9 setup { hold a ore x1 } forge r by a")
 
     def test_hold_in_amend_quarantined(self):
         for body in ("setup { hold tom ore x9 }", "hold tom ore x9"):

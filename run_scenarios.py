@@ -25,10 +25,10 @@ def check(name):
         return False
     setup = {}
     if name in ("quest", "author_quest", "origin_chain", "modules_split"):
-        setup = dict(witnesses={"milla": {"about": ("q1",)}},
-                     events={"event42": {"about": ("q1",)}})
+        setup = dict(witnesses={"milla": {"registrar": "milla", "about": ("q1",)}},
+                     events={"event42": {"registrar": "event42", "about": ("q1",)}})
     if name in ("pip", "self_evidence", "author_unbacked"):
-        setup = dict(witnesses={"zoe": {"about": ("c1",)}})
+        setup = dict(witnesses={"zoe": {"registrar": "zoe", "about": ("c1",)}})
     if name == "lightness_costs":
         world = run(source)
         return (world.usage == dict(steps=20, author=0, evidence=0)
@@ -47,20 +47,22 @@ def check(name):
         return (world.proposals["before"].value == ["ore"] and
                 world.proposals["after"].value == ["metal"] and not world.facts)
     if name == "datatypes":
-        claim = {"ctor": "Deliver", "fields": {"item": "wheat"}}
-        witnesses = {w: {"about": ["quest"], "claim": claim} for w in ("milla", "zoe")}
+        claim = {"ctor": "Deliver", "fields": {"item": "wheat", "dest": "mill"}}
+        witnesses = {w: {"registrar": w, "about": ["quest"], "claim": claim} for w in ("milla", "zoe")}
         world = run(source, witnesses=witnesses)
         return (world.facts == {"quest": "task"} and world.proposals["destination"].value == "mill"
                 and not world.errors)
     if name == "aggregation":
-        setup = dict(witnesses={w: {"about": ("stock",)} for w in ("sam", "zoe")})
+        setup = dict(witnesses={w: {"registrar": w, "about": ("stock",)} for w in ("sam", "zoe")})
+    if name == "bindings":
+        setup = dict(witnesses={"farmer": {"registrar": "farmer", "about": ["crop"]}})
     if name == "procedures":
-        setup = dict(witnesses={"milla": {"about": ("rumor",)}, "zoe": {"about": ("rumor", "blades")}})
+        setup = dict(witnesses={"smith": {"registrar": "smith", "about": ["blades"]}, "milla": {"registrar": "milla", "about": ("rumor",)}, "zoe": {"registrar": "zoe", "about": ("rumor", "blades")}})
     if name in ("stray", "stray_pending"):
-        setup = dict(witnesses={"ren": {"about": ("y1",)}},
-                     events={"salvage-log": {"about": ("y1",)}})
+        setup = dict(witnesses={"ren": {"registrar": "ren", "about": ("y1",)}},
+                     events={"salvage-log": {"registrar": "salvage-log", "about": ("y1",)}})
     if name == "repromote_quarantined":
-        setup = dict(witnesses={"sam": {"about": ("c1",)}, "zoe": {"about": ("c1",)}})
+        setup = dict(witnesses={"sam": {"registrar": "sam", "about": ("c1",)}, "zoe": {"registrar": "zoe", "about": ("c1",)}})
     if name == "modules_split":
         modules = {"village_law": (scenarios / "village_law.cardl").read_text()}
         split = run(source, modules=modules, **setup)
@@ -76,15 +78,15 @@ def check(name):
                 and split.inventory == single.inventory == {("tom", "wheat"): 2}
                 and split.errors == single.errors == [])
     if name == "branch_quest":
-        for starting_stock, evidence in (("", "milla"), ("setup { hold tom wheat x1 }\n", "wheat")):
-            world = run(starting_stock + source, witnesses={"milla": {"about": ("q1",)}, "zoe": {"about": ("q1",)}})
+        for starting_stock, evidence in (("", "milla"), ("setup { hold tom wheat x1 }\n", "farmer")):
+            world = run(starting_stock + source, witnesses={"farmer": {"registrar": "farmer", "about": ["q1"]}, "milla": {"registrar": "milla", "about": ("q1",)}, "zoe": {"registrar": "zoe", "about": ("q1",)}})
             if (world.facts != {"q1": 'quest("deliver wheat")'}
                     or world.proposals["q1"].status != "promoted"
                     or world.proposals["q1"].evidence != (evidence, "zoe") or world.errors):
                 return False
         return True
     if name in ("opposed_claims", "retract_fact", "retract_insufficient"):
-        witnesses = {w: {"about": ("c2" if w in ("c", "d") else "c1",)} for w in ("a", "b", "c", "d", "e", "zoe")}
+        witnesses = {w: {"direction": "refutes" if w in ("e", "zoe") else "supports", "registrar": w, "about": ("c2" if w in ("c", "d") else "c1",)} for w in ("a", "b", "c", "d", "e", "zoe")}
         world = run(source, witnesses=witnesses)
         errors = [error.code for error in world.errors]
         if name == "retract_fact":

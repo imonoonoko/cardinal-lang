@@ -11,9 +11,9 @@ Version correspondence (three different numbers, do not confuse them):
 
 | Thing | Current |
 |---|---|
-| Release (this changelog) | 0.5.0 |
-| Language specification | SPEC v9.3 (the number counts revisions of the design document; it is not a maturity claim) |
-| Program-side version declaration | `version 9.3` as accepted by the interpreter's compatibility check |
+| Release (this changelog) | 0.6.0 |
+| Language specification | SPEC v10.0 (the number counts revisions of the design document; it is not a maturity claim) |
+| Program-side version declaration | `version 10.0` as accepted by the interpreter's compatibility check |
 
 ## [Unreleased]
 
@@ -42,6 +42,57 @@ Version correspondence (three different numbers, do not confuse them):
 - (An earlier `test_primitives.py` failure around `amend` inside `view`
   was triaged and fixed; the full suite passes as of
   2026-12-06.)
+
+## [0.6.0] — 2026-12-12
+
+The evidence-independence release: SPEC v10.0, `LANGUAGE_VERSION`
+(10, 0). An external adversarial review of v9.3 found that the gate
+counted evidence *IDs* where it should have counted independent
+*registrars*, and that several resource and persistence paths could be
+walked around. This release closes those routes. It is a breaking
+release: registries, claims, and recipes from v9.x programs must be
+migrated before the version declaration is raised.
+
+### Changed (breaking)
+
+- **Registrar is mandatory** (SPEC §4.1): every witness / log_ref /
+  backing registration must declare a non-empty `registrar`; a
+  registration without one is a registration error, not silently
+  counted. The promotion threshold now counts distinct registrars —
+  one registrar issuing many IDs still counts once.
+- **Direction and reuse**: registrations declare `direction`
+  (`supports` by default, or `refutes`); promote/revive count
+  support, retract counts refutation. A source already counted for a
+  state change of a proposal cannot be reused for another.
+- **Claims bind evaluated values**: a registered `claim` must match
+  the evaluated value including its type (integer / boolean / string
+  are distinct; ADT variants and all fields match recursively).
+  `material(x)` now counts only for the exact claim `claim("x exists")`
+  by a proposer holding x, and cannot approve an amend body.
+- **World format v2**: the world's laws (gate, worth, recipes,
+  sources, oppositions, rules and their dependencies) are persisted
+  and included in `world_hash`; `resume` inherits them and accepts
+  only identical re-declarations. Format v1 worlds are rejected
+  explicitly, because v1 cannot restore the laws — rebuild from the
+  original declarations instead (SPEC §4.40).
+- **All materials declare `worth`**: every recipe must declare
+  `worth` for every consumed and produced material, and produced
+  worth may not exceed consumed worth (`conservation-violation:`).
+  Resource provenance is kept as lots, so transfers and processing
+  preserve where each unit came from.
+- **Atomicity and accounting**: a faulting segment rolls the whole
+  world back; amend goes through the same evidence gate as other
+  state changes; failed trials still charge their usage. Repeat
+  iterations, string/list growth, and big-integer arithmetic are
+  charged to `steps`, so empty loops and doubling tricks hit the
+  declared limits instead of running free.
+
+### Verification
+
+- 304 unit tests in this repository pass, including the new
+  `test_p0_review.py` and `test_transaction_review.py` regression
+  suites for the review findings; scenario conformance
+  (`run_scenarios.py`) and `selftest.py` pass.
 
 ## [0.5.0] — 2026-12-10
 

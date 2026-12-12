@@ -8,7 +8,7 @@ NARRATE = 'author { narrate "a village in need" }'
 
 
 def promoted_through_gate():
-    world = run(INVENT + "\n" + PROMOTE, witnesses={"milla": {"about": ("q1",)}, "zoe": {"about": ("q1",)}})
+    world = run(INVENT + "\n" + PROMOTE, witnesses={"milla": {"registrar": "milla", "about": ("q1",)}, "zoe": {"registrar": "zoe", "about": ("q1",)}})
     proposal = world.proposals["q1"]
     assert proposal.status == "promoted"
     assert proposal.expression == world.facts["q1"] == 'quest("deliver wheat")'
@@ -57,7 +57,7 @@ def generation_failure_quarantines():
     world = run(INVENT + """
 propose claim("bread") by tom as c1
 promote c1 when evidence >= 2 with witness(milla), witness(zoe)
-""", provider=FailingProvider(), witnesses={"milla": {"about": ("c1",)}, "zoe": {"about": ("c1",)}})
+""", provider=FailingProvider(), witnesses={"milla": {"registrar": "milla", "about": ("c1",)}, "zoe": {"registrar": "zoe", "about": ("c1",)}})
     proposal = world.proposals["q1"]
     error = VerifyError("generation-failed:", "q1", "no invention")
     assert proposal.status == "quarantined" and proposal.reasons == [str(error)]
@@ -93,14 +93,14 @@ def runtime_never_calls_provider():
 
     provider = CountingProvider()
     world = run("""
-recipe make-bread consumes wheat produces bread setup { hold tom wheat x1 }
+worth wheat = 1 worth bread = 1 recipe make-bread consumes wheat produces bread setup { hold tom wheat x1 }
 tick {
     forge make-bread by tom
     propose claim("bread") by tom as c1
     promote c1 when evidence >= 2 with witness(milla), witness(zoe)
 }
 amend p layer L2 by tom origin user { log "patch" }
-""", provider=provider, witnesses={"milla": {"about": ("c1",)}, "zoe": {"about": ("c1",)}})
+""", provider=provider, witnesses={"milla": {"registrar": "milla", "about": ("c1",)}, "zoe": {"registrar": "zoe", "about": ("c1",)}})
     assert world.inventory["tom", "bread"] == 1 and "c1" in world.facts
     assert world.patches["p"].status == "promoted"
     assert provider.calls == []
@@ -131,8 +131,8 @@ def duplicate_invent_id():
 
 def determinism():
     source = NARRATE + "\n" + INVENT + "\n" + PROMOTE
-    first = run(source, witnesses={"milla": {"about": ("q1",)}, "zoe": {"about": ("q1",)}})
-    second = run(source, witnesses={"milla": {"about": ("q1",)}, "zoe": {"about": ("q1",)}})
+    first = run(source, witnesses={"milla": {"registrar": "milla", "about": ("q1",)}, "zoe": {"registrar": "zoe", "about": ("q1",)}})
+    second = run(source, witnesses={"milla": {"registrar": "milla", "about": ("q1",)}, "zoe": {"registrar": "zoe", "about": ("q1",)}})
     assert first.proposals == second.proposals
     assert first.facts == second.facts
     assert first.log == second.log

@@ -11,14 +11,14 @@ import persistence as p
 SCENARIO = (Path(__file__).parent / "scenarios/derived_rules.cardl").read_text()
 RULE = 'rule d "desc" { d(n) :- stock(_, _, n) }'
 STOCK = 'setup { hold a x x2 hold b x x10 hold c x x2 } '
-WITNESSES = {w: {"about": ["edit", "q"]} for w in ("ann", "bob")}
+WITNESSES = {w: {"registrar": w, "about": ["edit", "q"]} for w in ("ann", "bob")}
 PROMOTE = 'promote q when evidence >= 2 with witness(ann), witness(bob)'
 PATCH = 'amend edit layer L1 by gm origin user with witness(ann), witness(bob) { '
 
 
 def patch_witnesses(body):
     binding = {"about": ["edit"], "expression": "{ " + body + " }"}
-    return dict.fromkeys(WITNESSES, binding)
+    return {w: dict(binding, registrar=w) for w in WITNESSES}
 
 
 class Derived(unittest.TestCase):
@@ -103,7 +103,7 @@ class Derived(unittest.TestCase):
         self.assertEqual(world.facts, {})
         saved = p.serialize_world(world)
         doc = json.loads(saved)
-        self.assertEqual(doc["version"], 1)
+        self.assertEqual(doc["version"], 2)
         self.assertEqual(set(doc["world"]), set(json.loads(p.serialize_world(c.run("")))["world"]))
         restored = p.deserialize_world(saved)
         self.assertEqual(p.world_hash(world), p.world_hash(restored))
@@ -185,7 +185,7 @@ class Derived(unittest.TestCase):
         world = c.run(src, witnesses=patch_witnesses('let xs = listof d'), limits={"steps": 4})
         self.assertEqual(world.patches["edit"].status, "quarantined")
         self.assertIn("limit-exceeded:", world.patches["edit"].reasons[0])
-        self.assertEqual(world.usage["steps"], 3)
+        self.assertEqual(world.usage["steps"], 5)
 
     def test_nested_program_declaration(self):
         src = STOCK + 'if true { if true { ' + RULE + ' } } propose listof d by gm as q'

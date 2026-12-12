@@ -10,7 +10,7 @@ from livepatch import rollback_patch
 QUEST = '''proc offer() author { narrate "news" invent quest("deliver wheat") by tom as q }
 author { call offer() }
 promote q when evidence >= 2 with witness(milla), log_ref(#delivery)'''
-INPUTS = dict(witnesses={"milla": {"about": ("q", "patch")}}, events={"delivery": {"about": ("q",)}})
+INPUTS = dict(witnesses={"milla": {"registrar": "milla", "about": ("q", "patch")}}, events={"delivery": {"registrar": "delivery", "about": ("q",)}})
 PATCH = '''amend patch layer L2 by tom origin user with witness(milla) {
     propose quest("deliver wheat") by tom as q
     promote q when evidence >= 2 with witness(milla), log_ref(#delivery)
@@ -63,7 +63,7 @@ class LimitsTests(unittest.TestCase):
             c.run(QUEST, limits={"evidence": 1})
         world = c.run('propose 1 by tom as q promote q when evidence >= 2 with witness(a), witness(b)')
         self.assertEqual(world.usage["evidence"], 2)
-        c.resume(world, 'revive q when evidence >= 2 with witness(a), witness(b)', witnesses=["a", "b"])
+        c.resume(world, 'revive q when evidence >= 2 with witness(a), witness(b)', witnesses={w: {"about": ["q"], "registrar": w} for w in "ab"})
         self.assertEqual(world.usage["evidence"], 4)
 
     def test_amend_trial_and_rollback(self):
@@ -73,7 +73,7 @@ class LimitsTests(unittest.TestCase):
             world = c.run(PATCH, limits=limits, **INPUTS)
             self.assertEqual(world.patches["patch"].status, "quarantined")
             self.assertEqual(world.patches["patch"].reasons, ["limit-exceeded: " + reason])
-            self.assertEqual(world.usage, start)
+            self.assertEqual(world.usage, dict(start, steps=3, evidence=1 if "steps" in limits else 3))
             self.assertFalse(world.proposals)
 
         predicted = c.World(usage=start.copy())

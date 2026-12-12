@@ -13,10 +13,10 @@ def digest(text):
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-BASE = 'proc f() { log "old" } recipe bar consumes ore x3 produces bar'
+BASE = 'worth ore = 1 worth bar = 1 proc f() { log "old" } recipe bar consumes ore x3 produces bar'
 EDIT = 'proc f() { log "new" } recipe bar consumes ore x2 produces bar rule fresh "ok"'
 AMEND = 'amend edit layer L1 by gm origin user with witness(ann), witness(bob) { ' + EDIT + ' }'
-INPUTS = dict(witnesses={w: {"about": ("edit",), "expression": "{ " + EDIT.replace("produces bar", "produces bar x1") + " }"} for w in ("ann", "bob")})
+INPUTS = dict(witnesses={w: {"registrar": w, "about": ("edit",), "expression": "{ " + EDIT.replace("produces bar", "produces bar x1") + " }"} for w in ("ann", "bob")})
 
 
 class ContentAddressing(unittest.TestCase):
@@ -28,7 +28,7 @@ class ContentAddressing(unittest.TestCase):
                     ("rule", "r"): digest('rule r "雪"'),
                     ("recipe", "bar"): digest('recipe bar consumes ash x1, ore x3 produces bar x1, slag x1')}
         for source in (a, b):
-            self.assertEqual(c.definition_hashes(source), expected)
+            self.assertEqual(c.definition_hashes("worth ore = 1 worth ash = 1 worth slag = 1 worth bar = 1 " + source), expected)
 
     def test_canonical_statements(self):
         canonical = (
@@ -89,7 +89,7 @@ class ContentAddressing(unittest.TestCase):
         self.assertEqual(observed, [expected, resumed, expected, resumed])
 
     def test_live_patch(self):
-        before, after = c.definition_hashes(BASE), c.definition_hashes(EDIT)
+        before, after = c.definition_hashes(BASE), c.definition_hashes("worth ore = 1 worth bar = 1 " + EDIT)
         result = apply_live_patch(BASE, AMEND, **INPUTS)
         self.assertEqual(result.status, "promoted", result.reasons)
         changes = tuple(dict(kind=k, name=n, before=before.get((k, n)), after=h)
@@ -108,7 +108,7 @@ class ContentAddressing(unittest.TestCase):
         saved = p.serialize_world(world)
         self.assertEqual(p.deserialize_world(saved), world)
         doc = json.loads(saved)
-        self.assertEqual(doc["version"], 1)
+        self.assertEqual(doc["version"], 2)
         del doc["world"]["patches"]["edit"]["definition_changes"]
         del doc["world"]["patch_log"][-1]["definition_changes"]
         legacy = p.deserialize_world(json.dumps(doc))

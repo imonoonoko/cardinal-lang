@@ -31,7 +31,7 @@ class Modules(unittest.TestCase):
         split = f'import law\npropose delivery by tom as q1\n{PROMOTE}'
         single = ('setup { hold tom wheat x2 }\nactor tom\nrule delivery "delivery"\n'
                   f'propose delivery by tom as q1\n{PROMOTE}')
-        evidence = dict(witnesses={"milla": {"about": ("q1",)}}, events={"event42": {"about": ("q1",)}})
+        evidence = dict(witnesses={"milla": {"registrar": "milla", "about": ("q1",)}}, events={"event42": {"registrar": "event42", "about": ("q1",)}})
         reference = outcome(run(single, modules=None, **evidence))
         for _ in range(2):
             world = run(split, modules={"law": LAW}, **evidence)
@@ -46,7 +46,7 @@ class Modules(unittest.TestCase):
             ("if ledger == 1 {}", "ledger"),
             ('propose "record" by clerk as p', "clerk"),
             ("call file_record()", "file_record"),
-            ("recipe make-flour consumes wheat produces flour forge make-flour by clerk", "clerk"),
+            ("worth wheat = 1 worth flour = 1 recipe make-flour consumes wheat produces flour forge make-flour by clerk", "clerk"),
             ("amend law_patch layer L2 by clerk origin user {}", "clerk"),
         ]:
             with self.subTest(stmt=stmt):
@@ -101,7 +101,7 @@ class Modules(unittest.TestCase):
         modules = {"base": "setup { hold tom ore x1 }",
                    "left": "import base setup { hold tom left x1 }",
                    "right": "import base setup { hold tom right x1 }"}
-        world = run("import left import right recipe make-blade consumes ore produces blade setup { hold tom main x1 } "
+        world = run("import left import right worth ore = 1 worth blade = 1 recipe make-blade consumes ore produces blade setup { hold tom main x1 } "
                     "forge make-blade by tom", modules=modules)
         self.assertEqual(world.inventory, {("tom", "ore"): 0, ("tom", "blade"): 1,
                                           ("tom", "left"): 1, ("tom", "right"): 1,
@@ -121,7 +121,7 @@ class Modules(unittest.TestCase):
 
     def test_resume_and_amend_visibility(self):
         setup = "setup { hold tom wheat x2 }"
-        world = run(setup)
+        world = run("import law", modules={"law": LAW})
         fragment = ('import law\namend allowed layer L2 by tom origin user { call record() }\n'
                     'amend denied layer L2 by tom origin user { propose ledger by tom as p }')
         self.assertIs(resume(world, fragment, modules={"law": LAW.replace(setup, "")}), world)

@@ -19,14 +19,14 @@ SOURCES = (*sorted(SCENARIOS.glob("*.cardl")), ROOT / "game_on_core.cardl")
 def contexts(name):
     """Yield the source prefix and context used by the reference runners."""
     if name == "branch_quest":
-        yield "", dict(witnesses=["milla"])
-        yield "setup { hold tom wheat x1 }\n", dict(witnesses=["milla"])
+        yield "", dict(witnesses={"milla": {"about": ["q1", "y1", "c1"], "registrar": "milla"}})
+        yield "setup { hold tom wheat x1 }\n", dict(witnesses={"milla": {"about": ["q1", "y1", "c1"], "registrar": "milla"}})
     elif name in ("quest", "author_quest", "origin_chain", "procedures", "modules_split", "game_on_core"):
-        yield "", dict(witnesses=["milla"], events=["event42"])
+        yield "", dict(witnesses={"milla": {"about": ["q1", "y1", "c1"], "registrar": "milla"}}, events={"event42": {"about": ["q1", "y1", "c1"], "registrar": "event42"}})
     elif name in ("stray", "stray_pending"):
-        yield "", dict(witnesses=["ren"], events=["salvage-log"])
+        yield "", dict(witnesses={"ren": {"about": ["q1", "y1", "c1"], "registrar": "ren"}}, events={"salvage-log": {"about": ["q1", "y1", "c1"], "registrar": "salvage-log"}})
     elif name == "repromote_quarantined":
-        yield "", dict(witnesses=["sam"])
+        yield "", dict(witnesses={"sam": {"about": ["q1", "y1", "c1"], "registrar": "sam"}})
     else:
         yield "", {}
 
@@ -76,7 +76,7 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(
             formatter.format_source(source),
             "source mithril-ore budget 1\n"
-            "recipe make-mithril-blade consumes mithril-ore x1 produces mithril-blade\n"
+            "worth mithril-ore = 1 worth mithril-blade = 1 recipe make-mithril-blade consumes mithril-ore x1 produces mithril-blade\n"
             "setup {\n"
             "    hold goron mithril-ore x1\n"
             "}\n"
@@ -103,7 +103,7 @@ class ToolTests(unittest.TestCase):
                 self.assertEqual(snapshot(session.world), snapshot(cardinal.run(source, **context)))
 
     def test_repl_continues_and_recovers(self):
-        session = repl.ReplSession(witnesses={"milla": {"about": ("q",)}, "zoe": {"about": ("q",)}})
+        session = repl.ReplSession(witnesses={"milla": {"registrar": "milla", "about": ("q",)}, "zoe": {"registrar": "zoe", "about": ("q",)}})
         self.assertIsNone(session.world)
         world = session.feed("propose 1 by tom as q")
         saved = copy.deepcopy(world)
@@ -116,7 +116,7 @@ class ToolTests(unittest.TestCase):
         promoted = session.feed("promote q when evidence >= 2 with witness(milla), witness(zoe)")
         expected = cardinal.run(
             "propose 1 by tom as q\npromote q when evidence >= 2 with witness(milla), witness(zoe)",
-            witnesses={"milla": {"about": ("q",)}, "zoe": {"about": ("q",)}},
+            witnesses={"milla": {"registrar": "milla", "about": ("q",)}, "zoe": {"registrar": "zoe", "about": ("q",)}},
         )
         self.assertEqual(snapshot(promoted), snapshot(expected))
         self.assertEqual(session.world.facts, {"q": "1"})
@@ -124,8 +124,8 @@ class ToolTests(unittest.TestCase):
     def test_split_statements(self):
         source = (SCENARIOS / "goron.cardl").read_text()
         fragments = repl.split_statements(source)
-        self.assertEqual(len(fragments), 4)
-        self.assertEqual(fragments[2], "setup {\n    hold goron mithril-ore x1\n}")
+        self.assertEqual(len(fragments), 6)
+        self.assertEqual(fragments[4], "setup {\n    hold goron mithril-ore x1\n}")
         self.assertEqual(outcome(source), outcome("\n".join(fragments)))
 
 

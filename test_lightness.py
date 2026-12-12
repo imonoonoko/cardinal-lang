@@ -38,12 +38,12 @@ class Lightness(unittest.TestCase):
 
     def test_cost_table(self):
         for source, steps in [
-            ("version 9.0 limits {steps:10} on done {}", 0),
+            ("version 10.0 limits {steps:10} on done {}", 0),
             ("setup {hold a ore x2 hold b ore x1} let n=count(a,ore)", 2),
             ("func inc(x:int):int=x+1 let n=inc(1)", 3),
             ("let n=match true { true => 1, false => 0 }", 2),
             ("let xs=[1,2,3] let n=-(xs[1]+len(xs))*2", 2),
-            ('let s="a"+"b" let same=[1,2]==[1,2]', 2),
+            ('let s="a"+"b" let same=[1,2]==[1,2]', 4),
             ("let xs=[1,2] let ys=xs+xs let zs=ys+xs", 13),
             ("let xs=[]+[1] let ys=xs+[]", 4),
             ("let xs=[rng(1),2]", 2),
@@ -89,7 +89,7 @@ class Lightness(unittest.TestCase):
 
     def test_condition_paths(self):
         self.usage('if false and sum([1,2])>0 {} if true or rng(0)>0 {}', 2)
-        self.usage('repeat sum([1,2]) {let x=1}', 5)
+        self.usage('repeat sum([1,2]) {let x=1}', 8)
         self.usage('func f():int=match true {true => len([1]+[2]), false => 0} if f()>0 {}', 6)
 
     def test_rejected_join_and_cached_queries(self):
@@ -121,9 +121,9 @@ class Lightness(unittest.TestCase):
             expected = None
             for workers in (None, 1, 2, 4):
                 with self.subTest(limit=limit, workers=workers):
-                    world = c.run("setup {hold a ore x1 hold b salt x1}")
+                    world = c.run("setup {hold a ore x1 hold b salt x1}" + source.split("  propose")[0])
                     options = dict(parallel=workers is not None, workers=workers,
-                                   limits={'steps': limit})
+                                   limits={'steps': limit + 3})
                     if limit == 12:
                         # Round one has produced d. Round two exceeds the budget
                         # on its second d(m) binding (after the first guard).
@@ -142,7 +142,9 @@ class Lightness(unittest.TestCase):
                     else:
                         c.resume(world, source, **options)
                         self.assertEqual(world.proposals['q'].value, ['ore', 'salt'])
-                    self.assertEqual(world.usage, dict(steps=min(limit+1, 17), author=0, evidence=0))
+                    self.assertEqual(world.usage["steps"], 4 if limit == 12 else 20)
+                    measured = err.exception.attempted_usage if limit == 12 else world.usage
+                    self.assertEqual(measured, dict(steps=min(limit+1, 17) + 3, author=0, evidence=0))
                     result = (persistence.serialize_world(world).encode(), world.log, world.errors, world.usage)
                     if workers is None:
                         expected = result
@@ -198,11 +200,11 @@ class Lightness(unittest.TestCase):
         c.resume(predicted, body)
         self.assertEqual(predicted.usage, dict(steps=6, author=0, evidence=1))
         for limit in (5, 6):
-            world = c.run(source, limits={'steps': limit}, witnesses={'milla': {'about': ('patch',)}})
+            world = c.run(source, limits={'steps': limit}, witnesses={'milla': {"registrar": 'milla', 'about': ('patch',)}})
             patch = world.patches['patch']
             if limit == 5:
                 self.assertEqual((patch.status, patch.reasons, world.usage, world.rng_log),
-                                 ('quarantined', ['limit-exceeded: steps exceeded 5'], initial, []))
+                                 ('quarantined', ['limit-exceeded: steps exceeded 5'], dict(initial, steps=6), []))
             else:
                 self.assertEqual((patch.status, world.usage, world.rng_log),
                                  ('promoted', predicted.usage, predicted.rng_log))

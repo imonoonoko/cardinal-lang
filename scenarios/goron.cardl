@@ -1,5 +1,5 @@
 source mithril-ore budget 1
-recipe make-mithril-blade consumes mithril-ore x1 produces mithril-blade
+worth mithril-ore = 1 worth mithril-blade = 1 recipe make-mithril-blade consumes mithril-ore x1 produces mithril-blade
 setup {
     hold goron mithril-ore x1
 }

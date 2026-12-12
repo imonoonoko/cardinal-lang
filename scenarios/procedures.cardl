@@ -1,4 +1,4 @@
-recipe make-blade consumes ore produces blade
+worth ore = 1 worth blade = 1 recipe make-blade consumes ore produces blade
 setup { hold goron ore x2 }
 actor goron
 proc smith() {
@@ -12,5 +12,5 @@ call smith()
 let stock = count(goron, blade)
 propose stock by goron as blades
 author { call spread("the smith has returned") }
-promote blades when evidence >= 2 with material(blade), witness(zoe)
+promote blades when evidence >= 2 with witness(smith), witness(zoe)
 promote rumor when evidence >= 2 with witness(milla), witness(zoe)

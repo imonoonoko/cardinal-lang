@@ -10,7 +10,7 @@ SCENARIOS = Path(__file__).with_name("scenarios")
 LAW, FIRST, SECOND, UP, OTHER = (SCENARIOS / "opposed_claims.cardl").read_text().splitlines()
 DOWN = 'retract c1 when evidence >= 2 with witness(e), witness(g)'
 REVIVE = 'revive c1 when evidence >= 2 with witness(f), witness(h)'
-W = {w: {"about": ("c2" if w in "cd" else "c1",)} for w in "abcdefgh"}
+W = {w: {"direction": "refutes" if w in "eg" else "supports", "registrar": w, "about": ("c2" if w in "cd" else "c1",)} for w in "abcdefgh"}
 CTX = {"witnesses": W}
 
 
@@ -66,7 +66,7 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(restored.proposals["c1"].status, "retracted")
             self.assertEqual(set(restored.facts), {"c2"})
         c.resume(world, REVIVE, **CTX)
-        self.assertEqual(set(world.facts), {"c1", "c2"})
+        self.assertEqual(set(world.facts), {"c2"})
 
     def test_amend_rollback(self):
         header = 'amend patch layer L2 by pip origin user {'

@@ -12,7 +12,7 @@ SPEC = Path(__file__).parent / "docs" / "SPEC.md"
 if not SPEC.exists():
     SPEC = Path(__file__).with_name("SPEC.md")
 EXAMPLES = '''
-version 9.0
+version 10.0
 limits { steps: 10 }
 requires events
 module fixture
@@ -62,7 +62,8 @@ CONTEXTS = ('top', 'setup', 'author', 'tick', 'view', 'if', 'repeat',
 def placement(source, context):
     kind = source.split()[0]
     prefix = {
-        'forge': 'recipe trade consumes ore produces bar setup { hold sam ore x3 }',
+        'recipe': 'worth ore = 1 worth tin = 1 worth bar = 1',
+        'forge': 'worth ore = 1 worth bar = 1 recipe trade consumes ore produces bar setup { hold sam ore x3 }',
         'transfer': 'setup { hold sam ore x3 }',
         'discard': 'setup { hold sam ore x3 }',
         'draw': 'source ore budget 3',
@@ -75,7 +76,7 @@ def placement(source, context):
     modules = {'lib': 'module lib export actor item'}
     if context == 'module':
         # Resolve this statement directly at module scope.
-        modules['fixture'] = source
+        modules['fixture'] = (prefix + ' ' if kind == 'recipe' else '') + source
         return c.typecheck('import fixture', modules)
     if context == 'proc':
         author = kind in ('invent', 'narrate')
@@ -152,7 +153,7 @@ class Grammar(unittest.TestCase):
                           ('rng(3)', 'rng'), ('count(sam,ore)', 'count'), ('[1][0][-1]', 'index')]:
             with self.subTest(expr=expr):
                 self.assertEqual(c.Parser('let v = ' + expr).parse()[0].args[1][0], tag)
-        c.typecheck('version 09.00 log "two\nlines" // comment\n tick {}')
+        c.typecheck('version 010.00 log "two\nlines" // comment\n tick {}')
         repeat, = c.typecheck('tick 2 {}')
         self.assertEqual((repeat.kind, repeat.args[1][0].kind), ('repeat', 'tick'))
         c.typecheck('amend patch layer L0 by sam origin user {}')
@@ -174,7 +175,7 @@ class Grammar(unittest.TestCase):
         claim = 'gate threshold 1 propose claim("work") by sam as q '
         for name in ('line3', 'line3a'):
             proof = f'promote q when evidence >= 1 with log_ref(#{name})'
-            world = c.run(claim + proof, events={name: {"about": ("q",)}})
+            world = c.run(claim + proof, events={name: {"registrar": name, "about": ("q",)}})
             if name == 'line3':
                 self.assertEqual(world.errors, [c.VerifyError('missing-evidence:', 'q', name)])
             else:

@@ -19,7 +19,8 @@ def rejects(source, message):
 
 def test():
     for events in ([], ["line1"]):
-        world = run(internal, witnesses=["sam"], events=events)
+        world = run(internal, witnesses={"sam": dict(registrar="sam", about=["c1"])},
+                    events={e: dict(registrar="archive", about=["c1"]) for e in events})
         assert world.errors == [VerifyError("missing-evidence:", "c1", "line1")]
         assert world.proposals["c1"].status == "quarantined"
         assert not world.facts
@@ -35,13 +36,13 @@ def test():
         rejects(source, message)
         print(f"PASS {label} rejected")
 
-    world = run("recipe make-blade consumes ore produces blade " + setup + "\nforge make-blade by goron")
+    world = run("worth ore = 1 worth blade = 1 recipe make-blade consumes ore produces blade " + setup + "\nforge make-blade by goron")
     assert world.inventory["goron", "ore"] == 0 and world.inventory["goron", "blade"] == 1
     assert world.log[:-1] == [{"line": 2, "statement": hold}]
     print("PASS setup inventory transformed and declaration logged")
 
     world = run(claim + "\npromote c1 when evidence with witness(sam), log_ref(#event42)",
-                witnesses={"sam": {"about": ("c1",)}}, events={"event42": {"about": ("c1",)}})
+                witnesses={"sam": {"registrar": "sam", "about": ("c1",)}}, events={"event42": {"registrar": "event42", "about": ("c1",)}})
     assert world.proposals["c1"].status == "promoted"
     assert world.facts["c1"] == 'claim("ore exists")'
     print("PASS host event supports promotion")

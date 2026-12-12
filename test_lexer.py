@@ -43,7 +43,7 @@ class HyphenTests(unittest.TestCase):
     def test_promotion_threshold(self):
         world = c.run("let n = 4\npropose 1 by pip as p\n"
                       "promote p when evidence >= n-1 with witness(milla)",
-                      witnesses={"milla": {"about": ("p",)}})
+                      witnesses={"milla": {"registrar": "milla", "about": ("p",)}})
         self.assertEqual(world.errors[0].detail, "count=1 < threshold=3")
 
 

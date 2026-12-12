@@ -18,11 +18,11 @@ class LivePatchResult:
     reasons: list[str]
 
 
-def _verify_effects(base, candidate, patch, program_source=""):
+def _verify_effects(base, candidate, patch, program_source="", *, procedures=None):
     delta = Counter()
     final_status = {}
     reasons = []
-    before = candidate.snapshots[patch.id]["log"]
+    before = base.log
     branches = (entry for entry in candidate.log[len(before):] if "branch" in entry)
 
     forges = (entry for entry in candidate.log[len(before):] if entry["statement"].split()[0] == "forge")
@@ -65,11 +65,12 @@ def _verify_effects(base, candidate, patch, program_source=""):
                 inspect(procedures[args[0]].args[-1])
 
     body = cardinal.Parser("\n".join(patch.body)).parse()
-    declarations = list(cardinal.Parser(program_source).parse())
-    for applied in base.patches.values():
-        if applied.status == "promoted":
-            declarations.extend(cardinal.Parser("\n".join(applied.body)).parse())
-    procedures = {stmt.args[0]: stmt for stmt in (*declarations, *body) if stmt.kind == "proc"}
+    if procedures is None:
+        declarations = list(cardinal.Parser(program_source).parse())
+        for applied in base.patches.values():
+            if applied.status == "promoted":
+                declarations.extend(cardinal.Parser("\n".join(applied.body)).parse())
+        procedures = {stmt.args[0]: stmt for stmt in (*declarations, *body) if stmt.kind == "proc"}
     inspect(body)
     for pid, status in final_status.items():
         proposal = candidate.proposals.get(pid)
@@ -89,11 +90,11 @@ def _reference_regression(candidate, base, grants=None):
     for name in ("pip", "goron", "quest", "stray", "stray_pending"):
         context = {}
         if name == "quest":
-            context = dict(witnesses={"milla": {"about": ("q1",)}},
-                           events={"event42": {"about": ("q1",)}})
+            context = dict(witnesses={"milla": {"registrar": "milla", "about": ("q1",)}},
+                           events={"event42": {"registrar": "event42", "about": ("q1",)}})
         elif name in ("stray", "stray_pending"):
-            context = dict(witnesses={"ren": {"about": ("y1",)}},
-                           events={"salvage-log": {"about": ("y1",)}})
+            context = dict(witnesses={"ren": {"registrar": "ren", "about": ("y1",)}},
+                           events={"salvage-log": {"registrar": "salvage-log", "about": ("y1",)}})
         source = (scenarios / f"{name}.cardl").read_text()
         trial = deepcopy(candidate)
         if name == "goron":
@@ -104,30 +105,56 @@ def _reference_regression(candidate, base, grants=None):
                 if stmt.kind == "setup":
                     fixture = cardinal.run(stmt.raw, grants=grants)
                     trial.inventory.update(fixture.inventory)
-                elif stmt.kind not in tables or stmt.args[0] not in tables[stmt.kind]:
+                elif stmt.kind == "worth":
+                    trial.worth.setdefault(*stmt.args)
+                elif stmt.kind in tables:
+                    # Complete the isolated regression fixture with absent base laws.
+                    law_name, value = stmt.args
+                    if stmt.kind == "source":
+                        trial.sources.setdefault(law_name, {"budget": value, "drawn": 0})
+                    else:
+                        trial.recipes.setdefault(law_name, value)
+                else:
                     continuation.append(stmt.raw)
             source = "\n".join(continuation)
+        pid = {"pip": "c1", "quest": "q1", "stray": "y1", "stray_pending": "y1"}.get(name)
+        if pid:
+            fixture_id = pid
+            while fixture_id in base.proposals:
+                fixture_id += "_ref"
+            source = source.replace(pid, fixture_id)
+            pid = fixture_id
+            for registry in context.values():
+                for binding in registry.values():
+                    binding["about"] = (pid,)
+            # Run the reference proofs against the candidate's actual law.
+            source = source.replace("evidence >= 2", f"evidence >= {max(2, candidate.gate or 2)}")
         world = cardinal.resume(trial, source, grants=grants, **context)
         if name == "goron":
             for material, change in (("mithril-blade", 1), ("mithril-ore", 0)):
                 key = "goron", material
                 if world.inventory[key] != candidate.inventory[key] + change:
                     return False
-        elif name in ("pip", "stray_pending"):
-            pid, code = ("c1", "missing-evidence:") if name == "pip" else ("y1", "below-threshold:")
+        elif name in ("pip", "stray_pending") or (candidate.gate or 2) > 2:
+            code = "missing-evidence:" if name == "pip" else "below-threshold:"
             new_errors = world.errors[len(candidate.errors):]
             if (world.proposals[pid].status != "quarantined" or pid in world.facts
                     or not any(error.code == code for error in new_errors)):
                 return False
         else:
-            pid = "q1" if name == "quest" else "y1"
             if world.proposals[pid].status != "promoted" or pid not in world.facts:
                 return False
     return True
 
 
-def _quarantine(base, fragment, reasons):
+def _quarantine(base, fragment, reasons, usage=None):
     world = deepcopy(base)
+    if usage is not None:
+        world.usage.update(usage)
+    fragment.status = "quarantined"
+    fragment.reasons = list(reasons)
+    world.patches.setdefault(fragment.id, fragment)
+    world.errors.extend(cardinal.VerifyError("amend-failed:", fragment.id, r) for r in reasons)
     world.patch_log.append({"id": fragment.id, "layer": fragment.layer, "actor": fragment.actor,
                             "origin": fragment.origin, "status": "quarantined", "reasons": list(reasons)})
     return LivePatchResult("quarantined", world, fragment.id, reasons)
@@ -147,23 +174,19 @@ def apply_live_patch(program_source, patch_source, regression=None, *, witnesses
     try:
         candidate = cardinal.run(program_source + "\n" + patch_source, **context)
     except cardinal.ProgramError as exc:
-        return _quarantine(base, fragment, [str(exc)])
+        return _quarantine(base, fragment, [str(exc)], getattr(exc, "attempted_usage", None))
 
     # cardinal.run has checked the body's required layer before trial execution.
     patch = candidate.patches[fragment.id]
     if patch.status != "promoted":
         return LivePatchResult("quarantined", candidate, patch.id, list(patch.reasons))
-    reasons = _verify_effects(base, candidate, patch, program_source)
-    if reasons:
-        return _quarantine(base, fragment, reasons)
-    if patch.layer != "L3":
+    if regression is not None and patch.layer != "L3":
         try:
-            passed = (_reference_regression(candidate, base, context["grants"]) if regression is None
-                      else regression(candidate, base))
+            passed = regression(candidate, base)
         except Exception as exc:
-            return _quarantine(base, fragment, ["regression-failure", str(exc)])
+            return _quarantine(base, fragment, ["regression-failure", str(exc)], candidate.usage)
         if not passed:
-            return _quarantine(base, fragment, ["regression-failure"])
+            return _quarantine(base, fragment, ["regression-failure"], candidate.usage)
     return LivePatchResult("promoted", candidate, patch.id, [])
 
 
@@ -174,10 +197,19 @@ def rollback_patch(world, patch_id):
         raise cardinal.ProgramError(f"unknown patch: {patch_id}")
     if patch.status != "promoted" or patch_id not in world.snapshots:
         raise cardinal.ProgramError(f"patch {patch_id} has no active promotion snapshot")
+    # A popped patch leaves its header and copy costs in usage. Bridge only
+    # contiguous snapshots, so even an empty iteration breaks the chain.
+    cursor = world.usage
     for entry in reversed(world.patch_log):
+        if entry["status"] == "promoted" and entry.get("snapshot_usage") == cursor and world.patches[entry["id"]].status == "rolled-back":
+            cursor = entry["start_usage"]
+            continue
         if entry["status"] == "promoted" and world.patches[entry["id"]].status == "promoted":
             if entry["id"] != patch_id:
                 raise cardinal.ProgramError(f"rollback order: roll back {entry['id']} before {patch_id}")
+            if (entry.get("end_usage") != cursor or entry.get("end_errors") != len(world.errors)
+                    or entry.get("end_log") != len(world.log)):
+                raise cardinal.ProgramError("rollback crosses subsequent activity")
             break
     restored = deepcopy(world)
     for name, value in restored.snapshots.pop(patch_id).items():

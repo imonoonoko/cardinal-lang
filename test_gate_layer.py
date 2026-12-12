@@ -8,8 +8,8 @@ from livepatch import apply_live_patch, rollback_patch
 
 CLAIM = "propose 1 by tom as q "
 ONE = "promote q when evidence >= 1 with witness(w)"
-PROOFS = {w: {"about": ("q", "p")} for w in ("w", "x", "y")}
-STOCK = """recipe smelt consumes ore produces bar
+PROOFS = {w: {"registrar": w, "about": ("q", "p")} for w in ("w", "x", "y")}
+STOCK = """worth ore = 1 worth bar = 1 recipe smelt consumes ore produces bar
 source ore budget 2
 setup { hold tom ore x1 }
 proc smith() { forge smelt by tom }
@@ -22,7 +22,7 @@ def patch(layer, body, proofs=""):
 
 
 def patch_proofs(body):
-    return {w: {"about": ["p"], "expression": "{ " + body + " }"} for w in PROOFS}
+    return {w: {"registrar": w, "about": ["p"], "expression": "{ " + body + " }"} for w in PROOFS}
 
 
 class GateLayerTests(unittest.TestCase):
@@ -39,6 +39,8 @@ class GateLayerTests(unittest.TestCase):
     def test_static_and_dynamic_all_transitions(self):
         for verb in ("promote", "revive", "retract"):
             action = ONE.replace("promote", verb)
+            if verb == "retract":
+                action = action.replace("witness(w)", "witness(y)")
             with self.subTest(verb=verb), self.assertRaisesRegex(c.TypeError, "threshold-below-gate:"):
                 c.typecheck("gate threshold 2 " + CLAIM + action)
             prefix = {"promote": "", "revive": 'quarantine q because "pending" ',
@@ -111,11 +113,13 @@ class GateLayerTests(unittest.TestCase):
             self.assertTrue(world.patches["p"].reasons[0].startswith(reason))
             self.assertEqual(world.gate, 3)
         world = c.run(source + patch("L1", body, three) + ONE.replace("witness(w)", "witness(z)"),
-                      witnesses={**patch_proofs(body), "z": {"about": ["q"]}})
+                      witnesses={**patch_proofs(body), "z": {"registrar": "z", "about": ["q"]}})
         self.assertIn("q", world.facts)
         restored = persistence.deserialize_world(persistence.serialize_world(world))
         self.assertEqual(restored.gate, 1)
-        self.assertEqual(rollback_patch(restored, "p").gate, 3)
+        with self.assertRaisesRegex(c.ProgramError, "subsequent activity"):
+            rollback_patch(restored, "p")
+        self.assertIn("q", restored.facts)
 
 
 if __name__ == "__main__":

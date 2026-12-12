@@ -1,4 +1,4 @@
-version 9.0
+version 10.0
 proc report(xs: list[int]) {
     if len(xs) == 3 and xs[1] == 4 and xs != [] {
         propose xs by tom as numbers

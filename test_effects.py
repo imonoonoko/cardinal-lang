@@ -8,9 +8,9 @@ from formatter import format_source
 from livepatch import apply_live_patch
 
 
-STOCK = 'recipe make consumes ore produces bar setup { hold tom ore x1 } '
+STOCK = 'worth ore = 1 worth bar = 1 recipe make consumes ore produces bar setup { hold tom ore x1 } '
 CLAIM = 'propose 1 by tom as q promote q when evidence with witness(w), witness(x)'
-PROOFS = {w: {"about": ("p", "q")} for w in ("w", "x")}
+PROOFS = {w: {"registrar": w, "about": ("p", "q")} for w in ("w", "x")}
 
 
 class Effects(unittest.TestCase):
@@ -81,7 +81,7 @@ class Effects(unittest.TestCase):
         src = ('amend p layer L1 by tom origin user with witness(w), witness(x) '
                '{ proc f() effects {} { forge make by tom } }')
         binding = {"about": ["p"], "expression": "{ proc f() effects { } { forge make by tom } }"}
-        patch = c.run(src, witnesses=dict.fromkeys(PROOFS, binding)).patches['p']
+        patch = c.run(src, witnesses={w: dict(binding, registrar=w) for w in PROOFS}).patches['p']
         self.assertEqual(patch.status, 'quarantined')
         self.assertIn('undeclared-effect:', patch.reasons[0])
 

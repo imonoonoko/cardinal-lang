@@ -67,7 +67,7 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(world.rng_log, [])
 
     def test_inventory_and_evidence(self):
-        world = c.run('''recipe make consumes ore x2 produces bar
+        world = c.run('''worth ore = 1 worth bar = 1 recipe make consumes ore x2 produces bar
         setup { hold a ore x3 }
         let names = ["ore"]
         view a ore as held in { propose [held] by a as snapshot }
@@ -84,10 +84,12 @@ class CollectionTests(unittest.TestCase):
     def test_old_world_and_author_time_atomicity(self):
         world = c.run("propose 7 by a as old")
         doc = json.loads(p.serialize_world(world))
-        self.assertEqual(doc["version"], 1)
+        self.assertEqual(doc["version"], 2)
         self.assertEqual(doc["world"]["proposals"]["old"]["value"], {"type": "int", "value": 7})
         del doc["world"]["tick_count"]  # Earlier format-1 worlds omit the ordinal.
-        restored = p.deserialize_world(json.dumps(doc))
+        with self.assertRaises(ValueError):
+            p.deserialize_world(json.dumps(doc))
+        restored = p.deserialize_world(p.serialize_world(world))
         before = p.world_hash(world)
         self.assertEqual(p.world_hash(restored), before)
         with self.assertRaisesRegex(c.TypeError, "type-mismatch:"):
@@ -97,11 +99,11 @@ class CollectionTests(unittest.TestCase):
     def test_atom_schema_and_rollback(self):
         for literal, elem, values in (("[]", "never", []), ("[true]", "bool", [True]),
                                       ('["ore"]', "str", ["ore"]), ("[2]", "int", [2])):
-            world = c.run(f"propose {literal} by tom as q")
+            world = c.run((SCENARIOS / "patch_ok.cardl").read_text().split("amend")[0] + f"propose {literal} by tom as q")
             self.assertEqual(world.proposals["q"].expression, literal)
             c.resume(world, (SCENARIOS / "patch_ok.cardl").read_text())
             doc = json.loads(p.serialize_world(world))
-            self.assertEqual(doc["version"], 1)
+            self.assertEqual(doc["version"], 2)
             atom = doc["world"]["proposals"]["q"]["value"]
             self.assertEqual(atom, {"type": "list", "elem": elem,
                                     "value": [{"type": elem, "value": v} for v in values]})

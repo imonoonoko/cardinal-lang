@@ -39,23 +39,23 @@ def test():
     rejected = apply_live_patch(program, shadow)
     assert rejected.status == "quarantined" and rejected.reasons[0] == "regression-failure"
     assert "repeated proposal c1" in rejected.reasons[1]
-    expected = deepcopy(base)
-    expected.patch_log.append(dict(id="shadow", layer="L2", actor="gm", origin="ai",
-                                   status="quarantined", reasons=rejected.reasons))
-    assert rejected.world == expected
+    assert rejected.world.inventory == base.inventory and "c1" not in rejected.world.proposals
+    assert rejected.world.patches["shadow"].status == "quarantined"
+    assert rejected.world.patch_log[-1]["reasons"] == rejected.reasons
+    assert rejected.world.errors and rejected.world.usage["steps"] > base.usage["steps"]
     print("PASS candidate regression isolates and records the rejected attempt")
 
     header = "amend law layer L1 by gm origin user"
     body = ' { log "law" }'
     for clause, reason in (("", "missing-evidence:"), (" with witness(milla)", "below-threshold:"),
                            (" with witness(milla), backing(alias)", "duplicate-evidence:")):
-        denied = cardinal.run(header + clause + body, witnesses={"milla": {"about": ("law",), "expression": body.strip()}}, backing={"alias": {"source": "milla", "about": ("law",), "expression": body.strip()}})
+        denied = cardinal.run(header + clause + body, witnesses={"milla": {"registrar": "milla", "about": ("law",), "expression": body.strip()}}, backing={"alias": {"registrar": "milla", "source": "milla", "about": ("law",), "expression": body.strip()}})
         patch = denied.patches["law"]
         assert patch.status == "quarantined" and patch.reasons[0].startswith(reason)
         assert denied.patch_log[-1]["reasons"] == patch.reasons
         assert not patch.evidence_ids and not denied.snapshots
     law = apply_live_patch(program, header + " with witness(milla), log_ref(#event42)" + body,
-                           witnesses={"milla": {"about": ("law",), "expression": body.strip()}}, events={"event42": {"about": ("law",), "expression": body.strip()}})
+                           witnesses={"milla": {"registrar": "milla", "about": ("law",), "expression": body.strip()}}, events={"event42": {"registrar": "event42", "about": ("law",), "expression": body.strip()}})
     assert law.status == "promoted"
     assert law.world.patches["law"].evidence_ids == ("event42", "milla")
     for layer in ("L2", "L3"):

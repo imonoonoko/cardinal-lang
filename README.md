@@ -93,9 +93,10 @@ becomes a fact without passing the gate; it does not guarantee the registry
 itself is honest. Actor identity (`by <actor>`) is likewise the author's
 declaration, checked against declarations but not authenticated. Treat
 these as stated premises of the current design, not as solved problems.
-Since v9.3 the registry format can record *who registered* each piece of
-evidence (`registrar`), and a registration whose registrar is the
-proposer no longer counts as independent evidence; the honesty of the
+Since v10.0 every registration must record *who registered* it
+(`registrar`), the threshold counts distinct registrars rather than
+evidence IDs, and a registration whose registrar is the proposer
+does not count as independent evidence; the honesty of the
 registry itself, and actor authentication, remain premises the host
 must uphold (SPEC §4.23, §4.38).
 
@@ -210,7 +211,7 @@ certification; the tests and scenarios above are the evidence offered.*
 | `scenarios/*.cardl` | Example programs. Each one is also a conformance test |
 | `test_*.py`, `selftest.py` (repository root) | Test suite for the interpreter |
 | `run_scenarios.py` | Scenario runner used in the quick start above |
-| `docs/SPEC.md` | Language specification (v9.3, Japanese) |
+| `docs/SPEC.md` | Language specification (v10.0, Japanese) |
 | `docs/PHILOSOPHY.md` | The philosophy the specification answers to (Japanese) |
 
 ## Status
@@ -252,7 +253,7 @@ borrowed resources, deterministic seeded randomness, provenance readout
 (`origin of`), modules, procedures, execution limits, and a live-patch path
 that trial-runs a patch on a copy of the world and quarantines it on failure.
 
-The specification is at v9.3 and still moving. The interpreter is a
+The specification is at v10.0 and still moving. The interpreter is a
 Python reference implementation written for inspection and cross-checking,
 not for performance. Do not build anything load-bearing on Cardinal yet.
 

@@ -3,5 +3,5 @@ setup { hold tom wheat x1 }
 let stock = count(tom, wheat)
 propose stock by tom as crop
 if stock > 0 {
-    promote crop when evidence >= stock with material(wheat)
+    promote crop when evidence >= stock with witness(farmer)
 }

@@ -12,7 +12,7 @@ def test():
         ("promote", promote, [claim]),
         ("revive", revive, [claim, quarantine]),
     ):
-        for witnesses in ([], {"sam": {"about": ("c1",)}, "zoe": {"about": ("c1",)}}):
+        for witnesses in ([], {"sam": {"registrar": "sam", "about": ("c1",)}, "zoe": {"registrar": "zoe", "about": ("c1",)}}):
             world = run("\n".join([*prefix, statement]), witnesses=witnesses)
             proposal = world.proposals["c1"]
             if witnesses:
@@ -35,7 +35,7 @@ def test():
         action = statement.split()[0]
         world = run("\n".join([*prefix, statement, claim.replace("c1", "c2"),
                                promote.replace("c1", "c2")]),
-                    witnesses={"sam": {"about": ("c1", "c2")}, "zoe": {"about": ("c1", "c2")}})
+                    witnesses={"sam": {"registrar": "sam", "about": ("c1", "c2")}, "zoe": {"registrar": "zoe", "about": ("c1", "c2")}})
         error = VerifyError("invalid-state:", "c1", f"{action} not allowed from {state}")
         assert world.errors == [error] and world.log[len(prefix)]["error"] == error
         reasons = ["pending"] if state == "quarantined" else []

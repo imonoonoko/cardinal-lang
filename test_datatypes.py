@@ -18,7 +18,7 @@ PROMOTE = 'promote q when evidence >= 2 with witness(ann), witness(bob)'
 
 
 def evidence(target, **binding):
-    return {w: dict(about=[target], **binding) for w in ("ann", "bob")}
+    return {w: dict(registrar=w, about=[target], **binding) for w in ("ann", "bob")}
 
 
 class Datatypes(unittest.TestCase):
@@ -101,9 +101,9 @@ call submit(map(xs,wrap))
     def test_claim_bindings(self):
         defs = QUEST + ' ' + POINT + ' let task = ' + TASK
         for expr, claim, status in [
-            ('task', {'ctor':'Deliver'}, 'promoted'),
-            ('task', {'ctor':'Deliver','fields':{'cargo':['ore']}}, 'promoted'),
-            ('task', {'ctor':'Deliver','fields':{'place':{'ctor':'Point','fields':{'x':2}}}}, 'promoted'),
+            ('task', {'ctor':'Deliver'}, 'quarantined'),
+            ('task', {'ctor':'Deliver','fields':{'cargo':['ore']}}, 'quarantined'),
+            ('task', {'ctor':'Deliver','fields':{'place':{'ctor':'Point','fields':{'x':2}}}}, 'quarantined'),
             ('task', {'ctor':'Deliver','fields':{'cargo':['wood']}}, 'quarantined'),
             ('task', {'ctor':'Cancel'}, 'quarantined'),
             ('"task"', {'ctor':'Deliver'}, 'quarantined'),
@@ -127,15 +127,15 @@ call submit(map(xs,wrap))
         source = (POINT + ' type t = NoneHere opposes Point(y:4,x:2), NoneHere '
                   'author { invent Point(x:2,y:4) by tom as q } ' + PROMOTE +
                   ' propose NoneHere by tom as other ' + PROMOTE.replace('promote q','promote other'))
-        witnesses = evidence('q', claim={'ctor':'Point'})
+        witnesses = evidence('q', claim={'ctor':'Point', 'fields':{'x':2,'y':4}})
         self.assertEqual(c.run(source, witnesses=witnesses).proposals['q'].status, 'promoted')
-        witnesses = {w: {'about':['q','other']} for w in ('ann','bob')}
+        witnesses = {w: {"registrar": w, 'about':['q','other']} for w in ('ann','bob')}
         world = c.run(source.replace('author { invent','propose').replace('as q }','as q'), witnesses=witnesses)
         self.assertEqual(world.errors[0].code, 'contradiction:')
 
     def test_world_and_replay(self):
         source = f'{QUEST} {POINT} propose {TASK} by tom as q {PROMOTE} propose [{TASK}] by tom as pending'
-        world, log = p.run_with_replay(source, witnesses=evidence('q', claim={'ctor':'Deliver'}))
+        world, log = p.run_with_replay(source, witnesses=evidence('q', claim={'ctor':'Deliver','fields':{'cargo':['ore'],'place':{'ctor':'Point','fields':{'x':2,'y':4}}}}))
         self.assertEqual(world.facts['q'], 'Deliver(place: Point(x: 2, y: 4), cargo: ["ore"])')
         saved = p.serialize_world(world)
         self.assertEqual(p.world_hash(p.deserialize_world(saved)), p.world_hash(world))
@@ -199,7 +199,7 @@ call submit(map(xs,wrap))
         source = (Path(__file__).parent / 'scenarios/datatypes.cardl').read_text()
         formatted = format_source(source)
         self.assertEqual(format_source(formatted), formatted)
-        session = ReplSession(witnesses={w: {'about':['quest'], 'claim':{'ctor':'Deliver'}}
+        session = ReplSession(witnesses={w: {"registrar": w, 'about':['quest'], 'claim':{'ctor':'Deliver','fields':{'item':'wheat','dest':'mill'}}}
                                         for w in ('milla','zoe')})
         for stmt in split_statements(formatted):
             session.feed(stmt)

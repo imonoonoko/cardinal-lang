@@ -17,7 +17,7 @@ def amend(body, evidence=WITNESSES, witnesses=None, layer="L1"):
 
 
 def registry(**fields):
-    return {w: {"about": ["p"], **fields} for w in ("w", "x")}
+    return {w: {"registrar": w, "about": ["p"], **fields} for w in ("w", "x")}
 
 
 class AmendmentEvidence(unittest.TestCase):
@@ -66,7 +66,7 @@ class AmendmentEvidence(unittest.TestCase):
             for proof, fields in ((MATERIAL, {}), (WITNESSES, {}), (WITNESSES, {"expression": '{ log "ok" }'})):
                 with self.subTest(layer=layer, proof=proof, fields=fields):
                     world = amend('log "ok"', proof, registry(**fields), layer)
-                    self.assertEqual(world.patches["p"].status, "promoted")
+                    self.assertEqual(world.patches["p"].status, "quarantined" if proof == MATERIAL else "promoted")
 
 
 class AmendmentIsolation(unittest.TestCase):
@@ -110,7 +110,7 @@ class ProposalEvidence(unittest.TestCase):
         self.assertNotIn("q", world.facts)
 
     def test_material_mentions_after_let_expansion(self):
-        for expr, accepted in [('claim("ore exists")', True), ('count(gm, ore)', True),
+        for expr, accepted in [('claim("ore exists")', False), ('count(gm, ore)', False),
                                ('claim("more exists")', False), ('"ore"', False)]:
             with self.subTest(expr=expr):
                 world = cardinal.run('gate threshold 1 setup { hold gm mithril-ore x1 } '
@@ -121,7 +121,7 @@ class ProposalEvidence(unittest.TestCase):
 
     def test_resume_retains_only_eligible_evidence(self):
         world = cardinal.run('gate threshold 1 ' + STOCK +
-                             'let stock = count(gm, salt) propose stock by gm as q')
+                             'propose claim("salt exists") by gm as q')
         restored = persistence.deserialize_world(persistence.serialize_world(world))
         cardinal.resume(restored, 'promote q when evidence with ' + MATERIAL)
         self.assertEqual(restored.proposals["q"].evidence, ("salt",))
@@ -139,7 +139,7 @@ class GeneratedEvidence(unittest.TestCase):
                 world = cardinal.run(f'author {{ invent {seed} by gm as q }} '
                                      f'promote q when evidence with {WITNESSES}',
                                      provider=Provider(), witnesses={
-                                         w: {"about": ["q"]} for w in ("w", "x")})
+                                         w: {"registrar": w, "about": ["q"]} for w in ("w", "x")})
                 self.assertEqual(world.facts, {"q": output} if accepted else {})
 
     def test_failed_generation_cannot_promote_or_revive(self):
@@ -155,7 +155,7 @@ class GeneratedEvidence(unittest.TestCase):
                               f'promote q when evidence with {WITNESSES} '
                               f'revive q when evidence with {WITNESSES}')
                     world = cardinal.run(source, provider=Provider(), witnesses={
-                        w: {"about": ["q"], **binding} for w in ("w", "x")})
+                        w: {"registrar": w, "about": ["q"], **binding} for w in ("w", "x")})
                     self.assertEqual(world.errors[0].code, "generation-failed:")
                     self.assertEqual(world.proposals["q"].status, "quarantined")
                     self.assertNotIn("q", world.facts)
@@ -174,11 +174,11 @@ class Continuation(unittest.TestCase):
             self.assertEqual(len(log["segments"]), 1)
 
     def test_restored_guard_failure_matches_replay(self):
-        world, log = persistence.run_with_replay("setup { hold gm z x2 hold gm a x1 }")
-        world = persistence.deserialize_world(persistence.serialize_world(world))
         segment = ('func f(n:int):bool = 1 / (n - 2) > [1][n] '
                    'rule r "" { r(m) :- stock(_,m,n), f(n) } '
                    'amend p layer L3 by gm origin ai { let x=listof r }')
+        world, log = persistence.run_with_replay("setup { hold gm z x2 hold gm a x1 } " + segment.split("amend")[0])
+        world = persistence.deserialize_world(persistence.serialize_world(world))
         persistence.resume_with_replay(world, log, segment)
         replay = persistence.replay_world(log)
         self.assertEqual(world.patches["p"].status, "quarantined")
@@ -225,7 +225,7 @@ class FinalReviewTests(unittest.TestCase):
         self.assertTrue(persistence.world_hash(world))
 
     def test_unknown_evidence_kind(self):
-        events = {"evt": {"about": ("p",), "expression": None}}
+        events = {"evt": {"registrar": "evt", "about": ("p",), "expression": None}}
         error, seen = cardinal.verify("p", "gm", (("bogus", "evt"),), 1,
                                       cardinal.run(""), {}, events, {})
         self.assertEqual(error.code, "invalid-proof:")

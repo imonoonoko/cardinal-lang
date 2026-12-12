@@ -5,7 +5,7 @@ claim = 'propose claim("ore exists") by pip as c1'
 forge = 'forge make-blade by goron'
 
 
-recipe = "recipe make-blade consumes ore produces blade "
+recipe = "worth ore = 1 worth blade = 1 recipe make-blade consumes ore produces blade "
 setup_ore = recipe + "setup {\n    hold goron ore x1\n}"
 
 
@@ -15,7 +15,7 @@ def promote(proof, **setup):
 
 def test():
     assert not run(claim).facts
-    bound_sam = {"sam": {"about": ("c1",)}}
+    bound_sam = {"sam": {"registrar": "sam", "about": ("c1",)}}
     duplicate = promote("witness(sam), log_ref(#sam)", witnesses=bound_sam, events=bound_sam)
     assert str(duplicate.errors[0]) == "duplicate-evidence: sam"
     assert duplicate.proposals["c1"].status == "quarantined"
@@ -36,7 +36,7 @@ def test():
     p = run(claim + '\nquarantine c1 because "unsupported"').proposals["c1"]
     assert (p.actor, p.line, p.reasons, p.status) == ("pip", 1, ["unsupported"], "quarantined")
     success = promote("witness(sam), backing(c1)", witnesses=bound_sam,
-                      backing={"c1": {"source": "ore", "about": ("c1",)}})
+                      backing={"c1": {"source": "ore", "registrar": "ore", "about": ("c1",)}})
     assert success.facts["c1"] == 'claim("ore exists")'
     assert success.proposals["c1"].evidence == ("ore", "sam")
     check_ore = "promote c1 when evidence >= 1 with material(ore)"

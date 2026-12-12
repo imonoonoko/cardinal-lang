@@ -37,7 +37,7 @@ class PersistenceTests(unittest.TestCase):
             ("quest", scenario("quest"), {}), ("mixed", MIXED, {}),
             ("patch_ok", scenario("patch_ok"), {}),
             ("author_quest", scenario("author_quest"),
-             dict(witnesses={"milla": {"about": ("q1",)}}, events={"event42": {"about": ("q1",)}})),
+             dict(witnesses={"milla": {"registrar": "milla", "about": ("q1",)}}, events={"event42": {"registrar": "event42", "about": ("q1",)}})),
         ]:
             with self.subTest(name=name):
                 result = self.round_trip(cardinal.run(source, provider=cardinal.MockProvider(), **inputs))
@@ -63,7 +63,7 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual(p.world_hash(world), p.world_hash(result))
 
     def test_rollback(self):
-        world = cardinal.run(MIXED)
+        world = cardinal.run(scenario("patch_ok").split("amend")[0] + MIXED)
         cardinal.resume(world, scenario("patch_ok"))
         restored = self.round_trip(world)
         self.assertEqual(p.world_hash(rollback_patch(world, "p1")),
@@ -95,13 +95,13 @@ class PersistenceTests(unittest.TestCase):
         self.assertEqual([entry["draw"] for entry in world.rng_log], [1, 2, 1, 3, 2])
 
     def test_replay(self):
-        world, log = p.run_with_replay(scenario("author_quest"), witnesses={"z": {"about": ("q1",)}, "milla": {"about": ("q1",)}},
-                                       events={"event42": {"about": ("q1",)}}, provider=cardinal.MockProvider())
-        self.assertEqual(log["segments"][0]["witnesses"], {"milla": {"about": ["q1"]}, "z": {"about": ["q1"]}})
+        world, log = p.run_with_replay(scenario("author_quest"), numbered_instances={"r"}, witnesses={"z": {"registrar": "z", "about": ("q1",)}, "milla": {"registrar": "milla", "about": ("q1",)}},
+                                       events={"event42": {"registrar": "event42", "about": ("q1",)}}, provider=cardinal.MockProvider())
+        self.assertEqual(log["segments"][0]["witnesses"], {"milla": {"registrar": "milla", "about": ["q1"]}, "z": {"registrar": "z", "about": ["q1"]}})
         self.assertIn("q1", world.facts)
         p.resume_with_replay(world, log, 'propose rng(1) by tom as r')
         p.resume_with_replay(world, log, 'promote r when evidence >= 1 with backing(alias)',
-                             backing={"alias": {"source": "ore", "about": ("r",)}}, numbered_instances={"r"})
+                             backing={"alias": {"source": "ore", "registrar": "smith", "about": ("r",)}}, numbered_instances={"r"})
         self.assertEqual(world.proposals["r"].status, "quarantined")
         text = p.serialize_replay_log(log)
         for record in (log, log, p.deserialize_replay_log(text)):
@@ -130,7 +130,7 @@ promote draw when evidence >= 0 with witness(a)""")
                            (p.serialize_replay_log(log), p.deserialize_replay_log)]:
             doc = json.loads(text)
             for invalid in [text[:-1], "bad", "[]", "{}", json.dumps(dict(doc, format="wrong")),
-                            json.dumps(dict(doc, version=2)), json.dumps(dict(doc, version=True)),
+                            json.dumps(dict(doc, version=99)), json.dumps(dict(doc, version=True)),
                             json.dumps(dict(doc, extra=None))]:
                 with self.subTest(invalid=invalid[:40]), self.assertRaises(ValueError):
                     read(invalid)

@@ -1,6 +1,6 @@
 propose quest("deliver wheat") by tom as q1
 if count(tom, wheat) > 0 {
-    promote q1 when evidence >= 2 with material(wheat), witness(zoe)
+    promote q1 when evidence >= 2 with witness(farmer), witness(zoe)
 } else {
     promote q1 when evidence >= 2 with witness(milla), witness(zoe)
 }

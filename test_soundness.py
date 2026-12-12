@@ -8,8 +8,9 @@ import persistence
 
 
 SEED = 10
-WITNESSES = ("milla",)
-EVENTS = ("event42",)
+TARGETS = tuple(f"p{i}" for i in range(40))
+WITNESSES = {"milla": dict(registrar="milla", about=TARGETS)}
+EVENTS = {"event42": dict(registrar="archive", about=TARGETS)}
 CATEGORIES = (
     "expressions", "let", "conditionals", "view",
     "procedures", "lifecycle", "author", "tick", "collections", "functions", "effects", "datatypes", "derived",
@@ -38,7 +39,7 @@ def generate_cases(seed):
                 pid, other = f"p{index}", f"q{index}"
                 label = f'"{material}{value}"'
                 setup = f"setup {{ hold {actor} {material} x{n} }}"
-                setup = f"recipe make consumes {material} produces {product}\n{setup}"
+                setup = f"worth {material} = 1 worth {product} = 1 recipe make consumes {material} produces {product}\n{setup}"
                 forge = f"forge make by {actor}"
                 count_expr = f"count({actor}, {material})"
                 propose = f"propose {value} by {actor} as {pid}"
@@ -57,7 +58,7 @@ def generate_cases(seed):
                 annotation = ("effects { propose }", "effects { propose, rng }", "")[index % 3]
                 if kind == "well":
                     templates = {
-                        "derived": (f'{setup} recipe finish consumes {product} produces final '
+                        "derived": (f'{setup} worth final = 1 recipe finish consumes {product} produces final '
                                     'rule path "" { path(x,y) :- produces(r,x,_), consumes(r,y,_) '
                                     'path(x,y) :- path(x,z), path(z,y) } '
                                     'rule leaves "" { leaves(y) :- path(_,y), not path(y,_) } '

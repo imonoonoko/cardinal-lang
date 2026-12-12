@@ -1,4 +1,4 @@
-recipe smelt consumes ore produces metal
+worth ore = 1 worth metal = 1 worth blank = 1 worth blade = 1 recipe smelt consumes ore produces metal
 recipe cast consumes metal produces blank
 recipe finish consumes blank produces blade
 setup { hold smith ore x1 }

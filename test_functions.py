@@ -16,7 +16,7 @@ func positive(x: int): bool = x > 0
 func add(a: int, b: int): int = a + b
 func append(xs: list[int], x: int): list[int] = xs + [x]
 """
-WITNESSES = {w: {"about": ("edit", "stock")} for w in ("sam", "zoe")}
+WITNESSES = {w: {"registrar": w, "about": ("edit", "stock")} for w in ("sam", "zoe")}
 
 
 class Functions(unittest.TestCase):
@@ -104,7 +104,7 @@ func pair(a: int, b: int): list[int] = [a, b]
             c.run("limits {steps:3}\nlet x=\n sum([1,2,3,4])")
         self.assertEqual(caught.exception.line, 3)
         world = c.run("func f():int=sum([1,2]) if sum([f()]) == 3 {} repeat f() {}")
-        self.assertEqual(world.usage["steps"], 9)
+        self.assertEqual(world.usage["steps"], 12)
         world = c.run("limits {steps:3} amend edit layer L3 by a origin user {let x=sum([1,2,3])}")
         self.assertEqual(world.patches["edit"].status, "quarantined")
         self.assertIn("limit-exceeded: steps exceeded 3", world.patches["edit"].reasons)
@@ -126,7 +126,7 @@ func pair(a: int, b: int): list[int] = [a, b]
         self.assertNotEqual(address("func f():list[int]=[]"), address("func f():list[str]=[]"))
         world = c.run(original + " amend edit layer L1 by a origin user with witness(sam), witness(zoe) {"
                       + edited + "} propose f(1) by a as q",
-                      witnesses={w: {"about": ["edit"], "expression": "{ func f(x: int) : int = (x + 1) }"}
+                      witnesses={w: {"registrar": w, "about": ["edit"], "expression": "{ func f(x: int) : int = (x + 1) }"}
                                  for w in WITNESSES})
         self.assertEqual(world.patches["edit"].definition_changes,
                          (dict(kind="func", name="f", before=address(original), after=address(edited)),))

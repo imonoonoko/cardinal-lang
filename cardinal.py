@@ -68,7 +68,7 @@ class CapabilityError(ProgramError):
     """The host did not grant every capability required by the program."""
 
 
-LANGUAGE_VERSION = (9, 3)
+LANGUAGE_VERSION = (10, 0)
 _EFFECT_BY_KIND = {
     "author": "author", "narrate": "author", "invent": "author",
     "forge": "forge", "transfer": "forge", "discard": "forge", "draw": "forge",
@@ -233,6 +233,10 @@ class World:
     rng_log: list = field(default_factory=list)
     sources: dict = field(default_factory=dict)
     recipes: dict = field(default_factory=dict)
+    numbered_instances: tuple = ()
+    oppositions: dict = field(default_factory=dict)
+    rule_dependencies: dict = field(default_factory=dict)
+    rule_definitions: dict = field(default_factory=dict)
     gate: int | None = None
     worth: dict = field(default_factory=dict)
     usage: dict = field(default_factory=lambda: dict.fromkeys(DEFAULT_LIMITS, 0))
@@ -266,6 +270,8 @@ def proofs(source):
 
 
 def _validate_claim(claim):
+    if type(claim) in (int, bool, str):
+        return
     if (not isinstance(claim, dict) or set(claim) - {"ctor", "fields"}
             or type(claim.get("ctor")) is not str or type(claim.get("fields", {})) is not dict):
         raise ValueError("invalid claim binding")
@@ -286,7 +292,7 @@ def _claim_matches(pattern, value):
         if not isinstance(value, ADT) or value.ctor != pattern["ctor"]:
             return False
         fields = dict(value.fields)
-        return all(k in fields and _claim_matches(v, value.get(k))
+        return fields.keys() == pattern.get("fields", {}).keys() and all(k in fields and _claim_matches(v, value.get(k))
                    for k, v in pattern.get("fields", {}).items())
     return _same_value(pattern, value)
 
@@ -295,15 +301,20 @@ def _normalize_binding(binding):
     """A registry binding is None (unbound) or a dict with a required
     ``about`` tuple of target IDs and optional expression, claim and registrar fields."""
     if not isinstance(binding, dict):
-        return None
+        raise ValueError("missing-registrar: expected a registry binding")
     about = binding.get("about")
     if about is None:
         about = ()
     if isinstance(about, str):
         about = (about,)
     result = {"about": tuple(about), "expression": binding.get("expression")}
-    if "registrar" in binding:
-        result["registrar"] = binding["registrar"]
+    registrar = binding.get("registrar")
+    if type(registrar) is not str or not registrar.strip():
+        raise ValueError("missing-registrar: supply the authenticated registrar")
+    result["registrar"] = registrar
+    result["direction"] = binding.get("direction", "supports")
+    if result["direction"] not in ("supports", "refutes"):
+        raise ValueError("invalid evidence direction")
     if "claim" in binding:
         _validate_claim(binding["claim"])
         result["claim"] = deepcopy(binding["claim"])
@@ -321,7 +332,7 @@ def _normalize_registry(registry):
             result[key] = _normalize_binding(binding)
     else:
         for key in registry:
-            result[key] = None
+            raise ValueError("missing-registrar: expected a registry binding")
     return result
 
 
@@ -336,7 +347,7 @@ def _normalize_backing(backing):
         if isinstance(value, dict):
             result[name] = (value.get("source", name), _normalize_binding(value))
         else:
-            result[name] = (value, None)
+            raise ValueError("missing-registrar: expected a backing binding")
     return result
 
 
@@ -405,61 +416,63 @@ def _material_mentions(expr, env, columns):
 
 def verify(pid, actor, evidence, threshold, world, witnesses, events, backing, *,
            limits=DEFAULT_LIMITS, target_expression=None, target_value=None, require_content=False,
-           material_mentions=None):
+           direction="supports", used=(), records=None):
     if not hasattr(evidence, "__len__"):
         evidence = tuple(evidence)
     _charge(world, limits, "evidence", len(evidence))
     seen = set()
-    eligible = []
+    registrars = set()
+    eligible = {}
     for kind, name in evidence:
-        binding = None
+        resolved = name
         if kind == "material":
-            # Material is checked against the actor’s inventory, outside the registry.
             if world.inventory[actor, name] <= 0:
                 return VerifyError("missing-evidence:", pid, name), ()
-            resolved = name
-        elif kind == "backing":
-            if name not in backing:
+            origin = world.resource_provenance.get((actor, name), {})
+            registrars_for_stock = {lot.get("actor", "@setup") for lot in origin.get("lots", [])
+                                    if lot["source"] not in ("unknown", "legacy")}
+            if len(registrars_for_stock) != 1 or any(
+                lot["source"] in ("unknown", "legacy") for lot in origin.get("lots", [])
+            ):
+                continue
+            registrar, = registrars_for_stock
+            if target_expression != f'claim("{name} exists")' or target_value != target_expression or direction != "supports":
+                continue
+            binding = {"registrar": registrar, "about": (pid,), "direction": "supports"}
+        else:
+            registry = {"backing": backing, "log_ref": events, "witness": witnesses}.get(kind)
+            if registry is None:
+                return VerifyError("invalid-proof:", pid, kind), ()
+            if name not in registry or (kind == "log_ref" and INTERNAL_EVENT.fullmatch(name)):
                 return VerifyError("missing-evidence:", pid, name), ()
-            resolved, binding = backing[name]
-            if resolved == actor or (binding is not None and binding.get("registrar") == actor):
+            binding = registry[name]
+            if kind == "backing":
+                resolved, binding = binding
+            if resolved == actor:
                 return VerifyError("self-evidence:", pid, resolved), ()
             error = _binding_error(pid, name, binding, target_expression, target_value)
             if error:
                 return error, ()
-        elif kind == "witness":
-            if name not in witnesses:
-                return VerifyError("missing-evidence:", pid, name), ()
-            binding = witnesses[name]
-            if name == actor or (binding is not None and binding.get("registrar") == actor):
-                return VerifyError("self-evidence:", pid, name), ()
-            error = _binding_error(pid, name, binding, target_expression, target_value)
-            if error:
-                return error, ()
-            resolved = name
-        elif kind == "log_ref":
-            if name not in events or INTERNAL_EVENT.fullmatch(name):
-                return VerifyError("missing-evidence:", pid, name), ()
-            binding = events[name]
-            error = _binding_error(pid, name, binding, target_expression, target_value)
-            if error:
-                return error, ()
-            resolved = name
-        else:
-            return VerifyError("invalid-proof:", pid, kind), ()
-        if resolved in seen:
+            registrar = binding["registrar"]
+        if registrar == actor:
+            return VerifyError("self-evidence:", pid, resolved), ()
+        if resolved in seen or resolved in used:
             return VerifyError("duplicate-evidence:", pid, resolved), ()
         seen.add(resolved)
-        if kind == "material" and material_mentions is not None:
-            if name not in material_mentions and not material_mentions.intersection(name.split("-")):
-                continue
-        if not require_content or (binding is not None and binding["expression"] is not None):
-            eligible.append(resolved)
-    count = len(eligible)
-    if count < threshold:
-        detail = f"count={count} < threshold={threshold}"
-        return VerifyError("below-threshold:", pid, detail), ()
-    return None, tuple(sorted(eligible if material_mentions is not None else seen))
+        if binding.get("direction", "supports") != direction or registrar in registrars:
+            continue
+        if require_content and not binding.get("expression"):
+            continue
+        if target_value is not None and binding.get("expression") and "claim" not in binding:
+            continue
+        registrars.add(registrar)
+        eligible[resolved] = dict(binding, kind=kind, name=name, value_hash=hashlib.sha256(
+            _value_text(target_value).encode()).hexdigest())
+    if len(eligible) < threshold:
+        return VerifyError("below-threshold:", pid, f"count={len(eligible)} < threshold={threshold}"), ()
+    if records is not None:
+        records.update(eligible)
+    return None, tuple(sorted(eligible))
 
 
 @dataclass(frozen=True)
@@ -1533,6 +1546,9 @@ def _evaluate_group(exprs, world, borrows, env, condition, checker):
             for expr in exprs]
 
 
+_RNG_SEED_BOUND = 10 ** 4300
+
+
 def _words(integer):
     return max(1, (integer.bit_length() + 63) // 64)
 
@@ -1664,8 +1680,13 @@ def evaluate(node, world, borrows=None, env=None, *, condition=False, checker=No
         return items[index]
     if kind == "rng":
         seed = child(value)
-        charge()
-        key = str(seed)
+        charge(_words(seed))
+        if abs(seed) >= _RNG_SEED_BOUND:
+            raise fault("integer-too-large: rng seed")
+        try:
+            key = str(seed)
+        except ValueError as exc:
+            raise fault("integer-too-large: rng seed") from exc
         previous = seed if condition else world.rng_state.get(key, seed)
         state = (previous + 0x9E3779B97F4A7C15) % 2**64
         z = state
@@ -1712,6 +1733,8 @@ def evaluate(node, world, borrows=None, env=None, *, condition=False, checker=No
         if (left < 0) != (right < 0):
             quotient = -quotient
         return quotient if value == "/" else left - quotient * right
+    if value == "+" and isinstance(left, str):
+        charge(len(left) + len(right))
     if value == "+" and isinstance(left, list):
         for _ in range(len(left) + len(right)):
             charge()
@@ -1986,6 +2009,7 @@ def _guard_calls(node, funcs):
 
 
 def _compile_rules(checker):
+    proposal_inputs = set()
     clauses = []
     dependencies = {name: [] for name in checker.derived}
     # Equate column and variable types across every clause, including recursive SCCs.
@@ -2059,6 +2083,8 @@ def _compile_rules(checker):
                                                and node[2] not in checker.funcs):
                         target, args = atom(mode, node)
                         (neg if mode == "negative" else pos).append((target, args))
+                        if target == "proposal":
+                            proposal_inputs.add(name)
                         if target in dependencies:
                             dependencies[name].append((target, mode == "negative"))
                     else:
@@ -2085,6 +2111,9 @@ def _compile_rules(checker):
                 if target not in reach[name]:
                     reach[name].add(target)
                     todo.append(target)
+    checker.proposal_relations = {"proposal"} | {
+        name for name, targets in reach.items() if targets & proposal_inputs
+    }
     bad = {name for name, edges in dependencies.items() for target, negative in edges
            if negative and name in reach[target]}
     for name in dependencies:
@@ -2536,8 +2565,6 @@ class _Checker:
         for name, recipe in self.economy["recipe"].items():
             costs, products = recipe["consumes"], recipe["produces"]
             materials = costs.keys() | products.keys()
-            if materials.isdisjoint(worth):
-                continue
             if materials - worth.keys():
                 raise TypeError(f"conservation-violation: incomplete worth declarations for {name}")
             def value(items):
@@ -2818,6 +2845,30 @@ class _Checker:
                                if self.useful(matrix, ((tag, (None,) * len(fields)),), (target,)))
             raise TypeError(f"line {line}: non-exhaustive-match: {missing}")
         return result
+
+    def observes_proposal(self, expression, bindings):
+        pending = [(expression, bindings)]
+        seen = set()
+        while pending:
+            expr, scope = pending.pop()
+            for node in _walk_expr(expr):
+                if node[0] in ("status", "origin"):
+                    return True
+                if _is_query(node, self.columns) and _call_name(node) in self.proposal_relations:
+                    return True
+                if node[0] == "rule":
+                    binding = scope.get(node[2])
+                    if isinstance(binding, tuple) and id(binding) not in seen:
+                        seen.add(id(binding))
+                        pending.append(binding)
+        return False
+
+    def check_effect_guard(self, expr, body):
+        if self.observes_proposal(expr, self.static_values) and any(
+                child.kind not in ("log", "let", "if", "repeat", "view")
+                or (child.kind == "let" and _draws_rng(child.args[1], self.columns))
+                for child in _walk_body(body)):
+            raise TypeError(f"line {expr[1]}: proposal-condition: state change requires a fact")
 
     def check_condition(self, node):
         if self._condition_type(node) != "bool":
@@ -3234,6 +3285,8 @@ class _Checker:
                     if (minimum[0] == "int" and self.gate is not None
                             and not self.gate_may_change and minimum[2] < self.gate):
                         raise TypeError(prefix + f"threshold-below-gate: {minimum[2]} < {self.gate}")
+                    if self.observes_proposal(minimum, self.static_values):
+                        raise TypeError(prefix + "proposal-condition: evidence threshold requires a fact")
                     if minimum[0] == "int" and minimum[2] < 1:
                         digits = next(t.text for t in _tokens(stmt.raw) if t.kind == "NUM")
                         raise TypeError(prefix + f"invalid threshold: {digits}")
@@ -3302,6 +3355,7 @@ class _Checker:
         elif kind == "if":
             condition, then_body, else_body = args
             self.check_condition(condition)
+            self.check_effect_guard(condition, (*then_body, *else_body))
             then_proposals = proposals.copy()
             else_proposals = proposals.copy()
             then_inventory = self.check_block(then_body, None if inventory is None else inventory.copy(),
@@ -3325,6 +3379,7 @@ class _Checker:
                 raise TypeError(prefix + "repeat-count: expected int")
             if count[0] == "un" and count[2] == "-" and count[3][0] == "int" and count[3][2]:
                 raise TypeError(prefix + "repeat-count: negative literal")
+            self.check_effect_guard(count, body)
             before = None if inventory is None else inventory.copy()
             inside = proposals.copy()
             if stmt.repeat_index:
@@ -3419,6 +3474,30 @@ def _program_capabilities(namespaces):
     return declared, declaration
 
 
+def _law_source(stmt):
+    return " ".join(token.text for token in _tokens(stmt.raw) if token.kind != "EOF")
+
+
+def _rule_dependencies(rules, checker):
+    """Capture the declarations needed to rebuild a derived rule and its guards."""
+    declarations = checker.funcs | checker.types
+    names = {name: name for name in declarations}
+    names.update({ctor: type_name for ctor, (type_name, _) in checker.ctors.items()})
+    pending = [definition for _, _, definition in rules.values()]
+    result = {}
+    while pending:
+        for token in _tokens(pending.pop()):
+            name = names.get(token.text) if token.kind == "IDENT" else None
+            if name is None or name in result:
+                continue
+            stmt = declarations[name]
+            owner, exported = checker.namespaces.declarations[stmt.kind, name]
+            definition = _law_source(stmt)
+            result[name] = owner, exported, definition
+            pending.append(definition)
+    return result
+
+
 def _checked_program(source, modules=None, *, world=None, limits=None):
     statements = Parser(source).parse()
     namespaces = _Modules(source, statements, modules)
@@ -3433,19 +3512,55 @@ def _checked_program(source, modules=None, *, world=None, limits=None):
         proposals = {pid: proposal.status == "promoted" for pid, proposal in world.proposals.items()}
     with _diagnostics(source, statements):
         declarations = [stmt for body in namespaces.ordered.values() for stmt in _declaration_candidates(body)]
+        rules = {stmt.args[0]: (owner, stmt.exported, _law_source(stmt))
+                 for owner, body in namespaces.ordered.items() for stmt in _declaration_candidates(body) if stmt.kind == "rule"}
+        if world is not None:
+            for name, record in rules.items():
+                if world.rule_definitions.get(name) != record:
+                    raise TypeError(f"declaration-in-amend: rule {name} requires L1")
+            for name, (owner, exported, definition) in world.rule_definitions.items():
+                if name not in rules:
+                    declarations.extend(Parser(definition).parse())
+                    namespaces.declarations["rule", name] = owner, exported
+            for name, record in world.rule_dependencies.items():
+                owner, exported, definition = record
+                retained, = Parser(definition).parse()
+                existing = namespaces.declarations.get((retained.kind, name))
+                if existing is None:
+                    declarations.append(retained)
+                    namespaces.declarations[retained.kind, name] = owner, exported
+                elif existing != (owner, exported) or any(
+                    _law_source(stmt) != definition for stmt in declarations
+                    if stmt.kind == retained.kind and stmt.args[0] == name
+                ):
+                    raise TypeError(f"declaration-in-amend: rule dependency {name} requires L1")
+            rules = world.rule_definitions.copy()
         checker = _Checker(declarations, source, namespaces, limits)
+        checker.rule_definitions = rules
         for owner, stmt in namespaces.opposition_statements:
             checker.prepare_rendering((stmt,))
             namespaces.declare_opposition(stmt, namespaces.sources[owner])
         if world is not None:
+            for left, rights in namespaces.oppositions.items():
+                if not rights.issubset(world.oppositions.get(left, ())):
+                    raise TypeError("declaration-in-amend: opposition requires L1")
+            namespaces.oppositions = {left: set(rights) for left, rights in world.oppositions.items()}
             checker.gate = world.gate
-            for stmt in declarations:
-                if stmt.kind == "gate":
-                    raise TypeError(f"line {stmt.line}: declaration-in-amend: changing gate requires L1")
             checker.economy = {"recipe": world.recipes.copy(), "worth": world.worth.copy(),
                                "source": {m: v["budget"] for m, v in world.sources.items()}}
+            seen = set()
+            for stmt in declarations:
+                if stmt.kind not in _LAWS:
+                    continue
+                name, value = stmt.args
+                previous = checker.gate if stmt.kind == "gate" else checker.economy[stmt.kind].get(name)
+                if previous != value:
+                    raise TypeError(f"line {stmt.line}: declaration-in-amend: changing {stmt.kind} requires L1")
+                if (stmt.kind, name) in seen:
+                    raise TypeError(f"line {stmt.line}: duplicate-{stmt.kind}: {name}")
+                seen.add((stmt.kind, name))
         checker.capabilities, checker.requires = _program_capabilities(namespaces)
-        checker.declare_economy(declarations)
+        checker.declare_economy(declarations if world is None else ())
         for owner, body in namespaces.ordered.items():
             executable = [s for s in body if s.kind not in (*_LAWS, "limits", "requires")]
             # Handler declarations may precede the initial setup.
@@ -3483,6 +3598,8 @@ def required_capabilities(source, modules=None):
 
 
 def _authorize(checker, grants):
+    grants = None if grants is None else frozenset(grants)
+    checker.grants = grants
     if grants is None:
         return
     granted = set(grants)
@@ -3625,6 +3742,32 @@ def _execute(statements, world, events, witnesses, backing, numbered_instances, 
                     checker.continuations.pop()
 
 
+def _move_lots(world, key, quantity):
+    record = world.resource_provenance.get(key, {})
+    lots = record.get("lots", [])
+    moved = []
+    retained = []
+    for lot in lots:
+        take = min(quantity, lot["quantity"])
+        if take:
+            moved.append(dict(lot, quantity=take))
+            quantity -= take
+        if take < lot["quantity"]:
+            retained.append(dict(lot, quantity=lot["quantity"] - take))
+    if quantity:
+        moved.append(dict(source="unknown", quantity=quantity))
+    record["lots"] = retained
+    return moved
+
+
+def _record_lots(world, key, record, additions):
+    lots = world.resource_provenance.get(key, {}).get("lots", [])
+    for lot in additions:
+        if lot["quantity"]:
+            lots.append(lot)
+    world.resource_provenance[key] = dict(record, lots=lots)
+
+
 def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_instances,
                        checker, provider, borrows, env, author):
     if stmt.kind == "repeat":
@@ -3635,16 +3778,13 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
         if count < 0:
             raise ProgramError(f"line {stmt.line}: repeat-count: negative count {count}")
         for i in range(count):
+            _charge(world, checker.limits, "steps", line=stmt.line)
             local = env.copy()
             if stmt.repeat_index:
                 local[stmt.repeat_index] = i
                 local.mentions[stmt.repeat_index] = ()
-            steps = world.usage["steps"]
             _execute(body, world, events, witnesses, backing, numbered_instances, checker,
                      provider, borrows, local)
-            # An empty expansion has no effects and will stay empty.
-            if steps == world.usage["steps"] and (not stmt.repeat_index or not body):
-                break
         return
     if stmt.kind in ("limits", "requires", "version", "on"):
         return
@@ -3697,7 +3837,8 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
             world.inventory[actor, material] += count
             if count:
                 checker.base_rows = None
-            world.resource_provenance[actor, material] = {"source": "hold", "line": child.line}
+            record = {"source": "hold", "line": child.line}
+            _record_lots(world, (actor, material), record, [dict(record, quantity=count)])
             world.log.append({"line": child.line, "statement": child.raw})
         return
     entry = {"line": line, "statement": stmt.raw}
@@ -3749,18 +3890,14 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
         if proposal.generation_failed or proposal.status not in required_status:
             error = VerifyError("invalid-state:", pid, f"{action} not allowed from {proposal.status}")
         else:
+            provenance = world.fact_provenance.get(pid, {})
+            records = {}
+            used = provenance.get("observations", {})
             error, ids = verify(pid, proposal.actor, items, threshold, world,
                                 witnesses, events, backing or {}, limits=checker.limits,
                                 target_expression=proposal.expression, target_value=proposal.value,
-                                material_mentions=set(proposal.material_mentions))
-            provenance = world.fact_provenance.get(pid, {})
-            history = provenance.get("retractions", [])
-            if not error and action == "revive" and history:
-                used = {item for record in history for key in ("evidence", "prior_evidence")
-                        for item in record[key]}
-                reused = used.intersection(ids)
-                if reused:
-                    error = VerifyError("duplicate-evidence:", pid, min(reused))
+                                direction="refutes" if action == "retract" else "supports",
+                                used=used, records=records)
             if not error and action != "retract":
                 opposed = checker.namespaces.oppositions.get(proposal.expression)
                 if opposed:
@@ -3773,6 +3910,7 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
             elif action == "retract":
                 del world.facts[pid]
                 proposal.status = "retracted"
+                provenance["observations"].update(records)
                 provenance.setdefault("retractions", []).append({
                     "line": line, "evidence": list(ids), "prior_evidence": list(proposal.evidence),
                 })
@@ -3782,7 +3920,7 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
                 proposal.evidence = ids
                 world.facts[pid] = proposal.expression
                 world.fact_provenance[pid] = {
-                    **provenance,
+                    **provenance, "observations": {**used, **records},
                     "actor": proposal.actor, "line": proposal.line, "origin": proposal.origin,
                     "generated": proposal.generated, "provider": proposal.provider,
                     "evidence": list(ids), "expression": proposal.expression,
@@ -3825,11 +3963,13 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
             checker.base_rows = None
         for name, count in costs.items():
             world.inventory[actor, name] -= count
+            _move_lots(world, (actor, name), count)
         for name, count in products.items():
             world.inventory[actor, name] += count
-            world.resource_provenance[actor, name] = {
+            record = {
                 "source": "forge", "actor": actor, "line": line, "consumes": dict(costs),
             }
+            _record_lots(world, (actor, name), record, [dict(record, quantity=count)])
     elif stmt.kind in ("draw", "transfer", "discard"):
         material, count, actor = stmt.args[:3]
         key = actor, material
@@ -3843,10 +3983,12 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
             source["drawn"] += count
             world.inventory[key] += count
             record.update(source="source", budget=source["budget"])
+            additions = [dict(record, quantity=count)]
         else:
             if world.inventory[key] < count:
                 raise ProgramError(f"line {line}: unbacked-{stmt.kind}: {actor} lacks {material} x{count}")
             world.inventory[key] -= count
+            additions = _move_lots(world, key, count)
             if stmt.kind == "transfer":
                 key = stmt.args[3], material
                 world.inventory[key] += count
@@ -3854,7 +3996,7 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
                 entry["discarded"] = {"actor": actor, "material": material, "count": count}
         if count and (stmt.kind != "transfer" or actor != stmt.args[3]):
             checker.base_rows = None
-        world.resource_provenance[key] = record
+        _record_lots(world, key, record, additions if stmt.kind != "discard" else [])
     elif stmt.kind == "emit":
         entry["event"], = stmt.args
         checker.queue.append(entry["event"])
@@ -4005,10 +4147,35 @@ def _check_type_replacement(checker, candidate):
                     proposals.copy(), context)
 
 
+def _charge_world_copy(world, limits):
+    # Charge full groups of 64 visited entries. Charge incrementally before allocation.
+    remaining = 64
+    def visit(value):
+        nonlocal remaining
+        remaining -= 1
+        if remaining == 0:
+            _charge(world, limits, "steps", min(64, limits["steps"] - world.usage["steps"] + 1))
+            remaining = 64
+        if isinstance(value, dict):
+            items = value.values()
+        elif isinstance(value, (list, tuple)):
+            items = value
+        elif hasattr(value, "__dict__"):
+            items = vars(value).values()
+        else:
+            return
+        for item in items:
+            visit(item)
+    visit(world)
+
+
 def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, checker, provider, borrows):
     context = events, witnesses, backing, numbered_instances, checker, provider, borrows
     line = stmt.line
     patch = _patch(stmt)
+    start_usage = world.usage.copy()
+    start_usage["steps"] -= 1  # statement already charged
+    errors_before = len(world.errors)
     header, body = stmt.args[-2:]
     if patch.id in world.patches:
         raise ProgramError(f"line {line}: repeated patch {patch.id}")
@@ -4025,20 +4192,24 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
         world.errors.append(error)
         patch.reasons.append(str(error))
     elif patch.evidence:
+        observations = {}
         funcs = checker.funcs.keys() | {s.args[0] for s in body if s.kind == "func"}
         error, patch.evidence_ids = verify(
             patch.id, patch.actor, patch.evidence, max(2, world.gate or 2) if patch.layer == "L1" else 1,
             world, witnesses, events, backing or {}, limits=checker.limits,
-            target_expression=_definition_block(body, funcs), require_content=patch.layer == "L1",
+            target_expression=_definition_block(body, funcs), require_content=patch.layer == "L1", records=observations,
         )
         if error:
             error = replace(error, **_position(checker.source, stmt, stmt.start + len(header)))
+            world.errors.append(error)
             patch.reasons.append(str(error))
     elif patch.layer == "L1":
         error = VerifyError("missing-evidence:", patch.id, "L1 amendment requires evidence",
                             **_position(checker.source, stmt, stmt.start + len(header)))
+        world.errors.append(error)
         patch.reasons.append(str(error))
 
+    trial = None
     if not patch.reasons:
         try:
             patch_namespaces = copy(checker.namespaces)
@@ -4070,6 +4241,7 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
             patch_checker.uses_relations = checker.uses_relations or any(
                 _is_query(n, patch_checker.columns) for child in _walk_body(body)
                 for expr in _statement_expressions(child) for n in _walk_expr(expr))
+            patch_checker.rule_definitions = checker.rule_definitions.copy()
             patch_checker.executor = checker.executor
             patch_checker.unit_batch_size = checker.unit_batch_size
             patch_checker.depth = checker.depth
@@ -4105,6 +4277,7 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
             )
             if checker.flow_inputs is not None and (changed_types or changed_signatures or checker.columns != patch_checker.columns):
                 _check_type_replacement(checker, patch_checker)
+            _charge_world_copy(world, checker.limits)
             trial = deepcopy(world)
         except ProgramError as error:
             patch.reasons.append(str(error))
@@ -4125,8 +4298,31 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
                              patch_checker, provider, borrows)
             except (ProgramError, json.JSONDecodeError) as error:
                 patch.reasons.append(str(error))
-            patch.reasons.extend(str(error) for error in trial.errors[len(world.errors):])
+            trial_errors = trial.errors[errors_before:]
+            world.errors.extend(trial_errors)
+            patch.reasons.extend(str(error) for error in trial_errors)
+            if not patch.reasons:
+                if __package__:
+                    from . import livepatch
+                else:
+                    import livepatch
+                patch.reasons.extend(livepatch._verify_effects(world, trial, patch, procedures=patch_checker.procs))
+                if not patch.reasons and patch.layer != "L3":
+                    try:
+                        passed = livepatch._reference_regression(trial, world, checker.grants)
+                    except Exception as exc:
+                        patch.reasons.extend(["regression-failure", str(exc)])
+                    else:
+                        if not passed:
+                            patch.reasons.append("regression-failure")
     if patch.reasons:
+        if trial is not None:
+            world.usage.update(trial.usage)
+        recorded = {str(error) for error in world.errors[errors_before:]}
+        for reason in patch.reasons:
+            if reason not in recorded:
+                world.errors.append(VerifyError("amend-failed:", patch.id, reason,
+                                                **_position(checker.source, stmt)))
         # A trial can reclassify shared function and procedure bodies.
         if checker.types:
             checker.prepare_rendering((*checker.funcs.values(), *checker.procs.values()))
@@ -4141,7 +4337,8 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
                                      for name in ("inventory", "proposals", "facts", "errors", "log",
                                                   "fact_provenance", "resource_provenance", "rng_state", "rng_log",
                                                   "rng_draw_counts", "usage",
-                                                  "sources", "worth", "recipes", "gate", "tick_count")}
+                                                  "sources", "worth", "recipes", "gate", "tick_count",
+                                                  "oppositions", "rule_definitions", "rule_dependencies", "numbered_instances")}
         checker.definition_hashes.update(hashes)
         checker.definition_records = records
         checker.uses_relations |= patch_checker.uses_relations
@@ -4160,10 +4357,15 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
         if checker.columns != patch_checker.columns or changed_types or world.recipes != patch_checker.economy["recipe"]:
             checker.base_rows = None
         checker.columns, checker.derived, checker.plan = patch_checker.columns, patch_checker.derived, patch_checker.plan
+        checker.proposal_relations = patch_checker.proposal_relations
         checker.rules = patch_checker.rules
         checker.actors = patch_checker.actors
         checker.gate = patch_checker.gate
         checker.economy = patch_checker.economy
+        for child in additions:
+            if child.kind == "rule":
+                checker.rule_definitions[child.args[0]] = (
+                    checker.module, child.exported, _law_source(child))
         _install_economy(world, checker)
         if checker.uses_relations:
             if checker.snapshot is None:
@@ -4184,14 +4386,22 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
     world.patches[patch.id] = patch
     record = {"id": patch.id, "layer": patch.layer, "actor": patch.actor,
               "origin": patch.origin, "status": patch.status, "reasons": list(patch.reasons)}
+    if patch.evidence_ids:
+        record["observations"] = observations
     if patch.status == "promoted":
-        world.patch_log.append(dict(record, definition_changes=patch.definition_changes))
+        world.patch_log.append(dict(record, definition_changes=patch.definition_changes,
+                                    start_usage=start_usage, snapshot_usage=world.snapshots[patch.id]["usage"].copy(),
+                                    end_usage=world.usage.copy(), end_errors=len(world.errors),
+                                    end_log=len(world.log) + 1))
     else:
         world.patch_log.append(record)
     world.log.append({"line": line, "statement": header, **record})
 
 
 def _install_economy(world, checker):
+    world.oppositions = {k: tuple(sorted(v)) for k, v in checker.namespaces.oppositions.items()}
+    world.rule_definitions = checker.rule_definitions.copy()
+    world.rule_dependencies = _rule_dependencies(world.rule_definitions, checker)
     world.gate = checker.gate
     world.worth.update(checker.economy["worth"])
     world.recipes.update(checker.economy["recipe"])
@@ -4201,11 +4411,12 @@ def _install_economy(world, checker):
 
 def _execute_program(world, checker, events, witnesses, backing, numbered_instances, provider,
                      parallel, workers):
+    world.numbered_instances = tuple(sorted(set(numbered_instances)))
     _install_economy(world, checker)
     if provider is None:
         provider = MockProvider()
     context = (_normalize_registry(events), _normalize_registry(witnesses),
-               _normalize_backing(backing), set(numbered_instances), checker, provider)
+               _normalize_backing(backing), set(world.numbered_instances), checker, provider)
     execution = ThreadPoolExecutor(max_workers=workers) if parallel else nullcontext()
     with execution as executor:
         checker.executor = executor
@@ -4219,19 +4430,56 @@ def _execute_program(world, checker, events, witnesses, backing, numbered_instan
     return world
 
 
+def _transaction(world, *args):
+    staged = World()
+    try:
+        if world is not None:
+            staged = deepcopy(world)
+        _execute_program(staged, *args)
+    except Exception as cause:
+        error = cause if isinstance(cause, ProgramError) else ProgramError(str(cause))
+        if world is None:
+            world = World()
+        world.errors.append(VerifyError("runtime-fault:", "", str(error), error.line, error.column,
+                                        error.end_line, error.end_column, error.start, error.end,
+                                        error.excerpt))
+        error.attempted_usage = staged.usage.copy()
+        error.world = world
+        if error is cause:
+            raise
+        raise error from cause
+    if world is None:
+        return staged
+    vars(world).update(vars(staged))
+    return world
+
+
+def _prepare_execution(source, modules, grants, *, world=None, numbered_instances=None, **options):
+    try:
+        if world is not None and numbered_instances is not None and set(numbered_instances) != set(world.numbered_instances):
+            raise TypeError("declaration-in-amend: changing numbered classification requires L1")
+        _, checker = _checked_program(source, modules, world=world, **options)
+        _authorize(checker, grants)
+        return checker
+    except ProgramError:
+        raise
+    except Exception as exc:
+        raise ProgramError(str(exc)) from exc
+
+
 def run(source, *, witnesses=(), events=(), backing=None, numbered_instances=(), provider=None,
         modules=None, limits=None, grants=None, parallel=False, workers=None):
     """backing maps a target to an attested source ID. Numbered IDs require five proofs."""
-    _, checker = _checked_program(source, modules, limits=limits)
-    _authorize(checker, grants)
-    return _execute_program(World(), checker, events, witnesses, backing, numbered_instances, provider,
+    checker = _prepare_execution(source, modules, grants, limits=limits)
+    return _transaction(None, checker, events, witnesses, backing, numbered_instances, provider,
                             parallel, workers)
 
 
-def resume(world, source, *, witnesses=(), events=(), backing=None, numbered_instances=(), provider=None,
+def resume(world, source, *, witnesses=(), events=(), backing=None, numbered_instances=None, provider=None,
            modules=None, limits=None, grants=None, parallel=False, workers=None):
     """Type-check and execute a fragment as a continuation of an existing world; mutates and returns world."""
-    _, checker = _checked_program(source, modules, world=world, limits=limits)
-    _authorize(checker, grants)
-    return _execute_program(world, checker, events, witnesses, backing, numbered_instances, provider,
+    checker = _prepare_execution(source, modules, grants, world=world, limits=limits,
+                                 numbered_instances=numbered_instances)
+    numbered_instances = world.numbered_instances
+    return _transaction(world, checker, events, witnesses, backing, numbered_instances, provider,
                             parallel, workers)

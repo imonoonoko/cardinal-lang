@@ -1,6 +1,6 @@
 # SPEC — Positioning (opening section, bilingual)
 
-*This file translates only the opening positioning of `SPEC.md` (v9.3).
+*This file translates only the opening positioning of `SPEC.md` (v10.0).
 The full specification is currently Japanese-only; the Japanese text is the
 original and governs. A full English translation of the SPEC is a known,
 wanted contribution — see the good-first-issues list.*

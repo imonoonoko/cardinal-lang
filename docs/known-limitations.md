@@ -1,6 +1,6 @@
 # Known limitations
 
-The honest list, as of language v9.3 / release 0.5.0. The claims ledger in
+The honest list, as of language v10.0 / release 0.6.0. The claims ledger in
 the README says what is enforced; this file says what is not, and what is
 deliberately not attempted.
 
@@ -8,8 +8,9 @@ deliberately not attempted.
 
 - **The host boundary is specified, but the registry's honesty is still
   a premise.** Verification starts from registries — witnesses, events,
-  backing — supplied by the host. Since v9.3 a registration can record
-  its registrar, a registration whose registrar is the proposer does not
+  backing — supplied by the host. Since v10.0 a registration must record
+  its registrar, the threshold counts distinct registrars, and a
+  registration whose registrar is the proposer does not
   count as independent evidence, and the host contract (registration
   only through authenticated paths, registrar recorded truthfully,
   registration kept separate from the authoring side) is written down

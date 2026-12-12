@@ -19,7 +19,7 @@ def rejects(source, *messages, check=typecheck, exact=False):
 
 def test():
     forge = "forge make-bar by alice"
-    recipe = "recipe make-bar consumes ore produces bar "
+    recipe = "worth ore = 1 worth bar = 1 recipe make-bar consumes ore produces bar "
     rejects("forge consumes ore produces bar by alice", "inline-forge:")
     setup = recipe + "setup { hold alice ore x1 } "
     propose = 'propose claim("x") by pip as c1 '
@@ -32,7 +32,7 @@ def test():
     rejects(propose + "enact c1", "implicit-conversion")
 
     source = propose + promote + "enact c1"
-    world = run(source, witnesses={"sam": {"about": ("c1",)}, "zoe": {"about": ("c1",)}})
+    world = run(source, witnesses={"sam": {"registrar": "sam", "about": ("c1",)}, "zoe": {"registrar": "zoe", "about": ("c1",)}})
     assert world.log[-1]["enacted"] == "c1" and world.facts["c1"] == 'claim("x")'
     print("PASS enact promoted fact")
     world = run(source)
@@ -66,7 +66,7 @@ def test():
 
     rejects(promote.replace("c1", "zz"), "line 1: proposal unavailable: zz", exact=True)
     rejects("propose somerule by pip as c1", "undeclared rule")
-    world = run('rule r1 "do the thing" propose r1 by pip as c1 ' + promote, witnesses={"sam": {"about": ("c1",)}, "zoe": {"about": ("c1",)}})
+    world = run('rule r1 "do the thing" propose r1 by pip as c1 ' + promote, witnesses={"sam": {"registrar": "sam", "about": ("c1",)}, "zoe": {"registrar": "zoe", "about": ("c1",)}})
     assert world.facts["c1"] == "r1" and world.proposals["c1"].status == "promoted"
     print("PASS declared rule reference")
     rejects("actor pip " + propose.replace("by pip", "by bob"), "undeclared actor")
@@ -78,7 +78,7 @@ def test():
     assert [e["message"] for e in world.log if "message" in e] == ["a\n}\nb", "shared line", "spans lines"]
     print("PASS token-delimited statements and multiline strings")
 
-    world = run(setup + "tick { " + forge + " " + propose + promote + " } enact c1", witnesses={"sam": {"about": ("c1",)}, "zoe": {"about": ("c1",)}})
+    world = run(setup + "tick { " + forge + " " + propose + promote + " } enact c1", witnesses={"sam": {"registrar": "sam", "about": ("c1",)}, "zoe": {"registrar": "zoe", "about": ("c1",)}})
     assert world.inventory["alice", "bar"] == 1 and world.log[-1]["enacted"] == "c1"
     print("PASS tick shares runtime state")
     assert typecheck(Path(__file__).with_name("scenarios").joinpath("goron.cardl").read_text())

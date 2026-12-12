@@ -7,7 +7,7 @@ from cardinal import ProgramError, TypeError, run, typecheck
 
 class BindingsTests(unittest.TestCase):
     def test_values_and_replay(self):
-        source = '''recipe make-bar consumes ore produces bar setup { hold a ore x2 }
+        source = '''worth ore = 1 worth bar = 1 recipe make-bar consumes ore produces bar setup { hold a ore x2 }
 let material = "ore"
 let n = count(a, material)
 forge make-bar by a
@@ -20,15 +20,15 @@ if ready { promote total when evidence >= n with material(bar), material(ore) }
 '''
         world = run(source)
         self.assertEqual(world, run(source))
-        self.assertEqual(world.errors, [])
-        self.assertIn("total", world.facts)
+        self.assertEqual([e.code for e in world.errors], ["below-threshold:"])
+        self.assertNotIn("total", world.facts)
         self.assertEqual(world.proposals["total"].value, 3)
         self.assertEqual(world.proposals["seed"].value, "bar!")
         self.assertIs(world.proposals["flag"].value, True)
         self.assertIn({"line": 3, "statement": "let n = count(a, material)"}, world.log)
 
     def test_nested_shadowing(self):
-        world = run('''recipe make-bar consumes ore produces bar setup { hold a ore x3 }
+        world = run('''worth ore = 1 worth bar = 1 recipe make-bar consumes ore produces bar setup { hold a ore x3 }
 let n = "outer"
 tick {
     let n = 2

@@ -58,7 +58,7 @@ class IndexedRepeatTests(unittest.TestCase):
         a, b = [c.run(prefix + body) for body in (expanded, indexed)]
         self.assertEqual([(k,p.value) for k,p in a.proposals.items()],
                          [(k,p.value) for k,p in b.proposals.items()])
-        self.assertEqual((a.usage, a.rng_log, a.rng_state), (b.usage, b.rng_log, b.rng_state))
+        self.assertEqual((dict(a.usage, steps=a.usage["steps"] + 5), a.rng_log, a.rng_state), (b.usage, b.rng_log, b.rng_state))
 
 
 if __name__ == "__main__":

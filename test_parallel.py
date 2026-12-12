@@ -154,7 +154,7 @@ propose [len(listof stocked),1] by a as q
         with patch.object(cardinal, "_base_relations", capture):
             setup, fragment = source.split("\n", 1)
             fragment = "\n" + fragment
-            error = self.compare_failure(fragment, 7, cardinal.LimitError, 3, 8, setup)
+            error = self.compare_failure(fragment, 8, cardinal.LimitError, 3, 9, setup + fragment.split("propose")[0])
         self.assertEqual(error.start, fragment.index("propose"))
         self.assertTrue(snapshots)
         self.assertTrue(all(not rows["path"] for rows in snapshots))
@@ -202,13 +202,15 @@ propose [len(listof stocked),1] by a as q
         expected = None
         for workers in (None, 1, 2, 4):
             world = cardinal.run(setup)
+            initial_usage = world.usage.copy()
             with self.subTest(workers=workers), self.assertRaises(error_type) as caught:
                 cardinal.resume(world, source, parallel=workers is not None, workers=workers,
                                 limits={"steps": limit})
             error = caught.exception
             self.assertIs(type(error), error_type)
             self.assertEqual(error.line, line)
-            self.assertEqual(world.usage["steps"], steps)
+            self.assertEqual(error.attempted_usage["steps"], steps)
+            self.assertEqual(world.usage, initial_usage)
             result = (observed(world), str(error), vars(error))
             if workers is None:
                 expected = result
