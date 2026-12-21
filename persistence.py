@@ -118,6 +118,18 @@ def _rows(value, schema, encode):
     return result
 
 
+def _nested_list_elem(rows):
+    # listof can project a list-valued column. Rows have already passed the
+    # regular codec; empty rows contribute no constraint on the column type.
+    if any(row["type"] != "list" for row in rows):
+        raise ValueError("expected list rows")
+    kinds = {(row["elem"], row["value"][0]["type"]) for row in rows if row["value"]}
+    if len(kinds) > 1:
+        raise ValueError("inconsistent list row types")
+    elem = next(iter(kinds))[0] if kinds else "never"
+    return f"list[{elem}]"
+
+
 def _convert(value, schema, encode):
     if schema == "ordinal":
         if _type(value, int) < 0:
@@ -174,6 +186,9 @@ def _convert(value, schema, encode):
             return {"type": "list", "elem": value[0].name,
                     "value": [_convert(v, schema, True) for v in value]}
         if encode and type(value) is list:
+            if value and type(value[0]) is list:
+                rows = [_convert(row, schema, True) for row in value]
+                return {"type": "list", "elem": _nested_list_elem(rows), "value": rows}
             elem = type(value[0]).__name__ if value else "never"
             if value and (elem not in ("int", "str", "bool") or
                           any(type(item) is not _ATOMS[elem] for item in value)):
@@ -184,6 +199,11 @@ def _convert(value, schema, encode):
             _keys(value, ("type", "elem", "value"))
             items = _type(value["value"], list)
             elem = value["elem"]
+            if items and isinstance(items[0], dict) and items[0].get("type") == "list":
+                decoded = [_convert(row, schema, False) for row in items]
+                if elem != _nested_list_elem(items):
+                    raise ValueError("inconsistent outer list element type")
+                return decoded
             if items and isinstance(items[0], dict) and items[0].get("type") == "adt":
                 decoded = [_convert(v, schema, False) for v in items]
                 if not all(isinstance(v, cardinal.ADT) and v.name == elem for v in decoded):
@@ -332,12 +352,17 @@ def _backing_json(backing):
     return result
 
 
-def _segment(source, *, witnesses=(), events=(), backing=None, numbered_instances=(), provider=None, limits=None):
+def _segment(source, *, witnesses=(), events=(), backing=None, numbered_instances=(), provider=None,
+             limits=None, grants=None):
     if provider is not None:
         _type(provider, MockProvider)
     segment = dict(source=_type(source, str), witnesses=_registry_json(witnesses), events=_registry_json(events),
                    backing=_backing_json({} if backing is None else backing),
                    numbered_instances=_ids(numbered_instances))
+    # Absence retains the historical None default; old logs cannot attest to
+    # non-default grants. An explicit empty collection must survive as [].
+    if grants is not None:
+        segment["grants"] = _ids(grants)
     if limits is not None:
         segment["limits"] = _convert(limits, dict[str, int], True)
         for key, value in limits.items():
@@ -355,6 +380,11 @@ def _segments(log):
         if "limits" in _type(segment, dict):
             fields.add("limits")
             _type(segment["limits"], dict)
+        if "grants" in segment:
+            fields.add("grants")
+            for name in _type(segment["grants"], list):
+                if _type(name, str) not in cardinal._CAPABILITIES:
+                    raise ValueError(f"unknown-capability: {name}")
         _keys(segment, fields)
         for key in ("witnesses", "events"):
             if not isinstance(segment[key], (list, dict)):
@@ -366,19 +396,19 @@ def _segments(log):
 
 
 def run_with_replay(source, *, modules=None, grants=None, parallel=False, workers=None, **run_inputs):
-    segment = _segment(source, **run_inputs)
-    world = cardinal.run(**segment, grants=grants, modules=modules, provider=MockProvider(), parallel=parallel, workers=workers)
+    segment = _segment(source, grants=grants, **run_inputs)
+    world = cardinal.run(**segment, modules=modules, provider=MockProvider(), parallel=parallel, workers=workers)
     return world, {"format": "cardinal-lang-replay", "version": 1, "segments": [segment]}
 
 
 def resume_with_replay(world, replay_log, source, *, modules=None, grants=None, parallel=False, workers=None, **inputs):
     _segments(replay_log)
     inputs.setdefault("numbered_instances", world.numbered_instances)
-    segment = _segment(source, **inputs)
+    segment = _segment(source, grants=grants, **inputs)
     # A fragment may fail after executing earlier statements. Commit the world
     # and its segment together so a failed continuation remains replayable.
     candidate = deepcopy(world)
-    cardinal.resume(candidate, **segment, grants=grants, modules=modules, provider=MockProvider(), parallel=parallel, workers=workers)
+    cardinal.resume(candidate, **segment, modules=modules, provider=MockProvider(), parallel=parallel, workers=workers)
     vars(world).update(vars(candidate))
     replay_log["segments"].append(segment)
     return world

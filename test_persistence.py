@@ -62,6 +62,34 @@ class PersistenceTests(unittest.TestCase):
         result.proposals = dict(reversed(result.proposals.items()))
         self.assertEqual(p.world_hash(world), p.world_hash(result))
 
+    def test_listof_list_column(self):
+        source = ('type task = Deliver(place:str, items:list[int]) | Done '
+                  'rule loads "" { loads(items) :- Deliver(_, items) } '
+                  'propose Deliver(items:[2],place:"mill") by gm as q '
+                  'promote q when evidence >= 2 with witness(ann), witness(bob) '
+                  'propose listof loads by gm as rows')
+        registry = {w: {"registrar": w, "about": ["q"]} for w in ("ann", "bob")}
+        world = cardinal.run(source, witnesses=registry)
+        self.assertEqual(self.round_trip(world).proposals["rows"].value, [[2]])
+        doc = json.loads(p.serialize_world(world))
+        rows = doc["world"]["proposals"]["rows"]["value"]
+        self.assertEqual(rows["elem"], "list[int]")
+        self.assertEqual(rows["value"], [{"type": "list", "elem": "int",
+                                          "value": [{"type": "int", "value": 2}]}])
+        rows["elem"] = "list[bool]"
+        with self.assertRaises(ValueError):
+            p.deserialize_world(json.dumps(doc))
+
+    def test_list_rows_must_unify(self):
+        world = cardinal.run("propose 1 by gm as rows")
+        for value in ([[], [2]], [[], []]):
+            world.proposals["rows"].value = value
+            self.round_trip(world)
+        for value in ([[1], [True]], [[1], 2]):
+            world.proposals["rows"].value = value
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                p.serialize_world(world)
+
     def test_rollback(self):
         world = cardinal.run(scenario("patch_ok").split("amend")[0] + MIXED)
         cardinal.resume(world, scenario("patch_ok"))
@@ -107,6 +135,23 @@ class PersistenceTests(unittest.TestCase):
         for record in (log, log, p.deserialize_replay_log(text)):
             self.assertEqual(p.world_hash(p.replay_world(record)), p.world_hash(world))
 
+    def test_segment_grants(self):
+        world, log = p.run_with_replay('log "start"', grants=set())
+        p.resume_with_replay(world, log, 'requires events log "next"',
+                             grants=iter(("witnesses", "events", "events")))
+        p.resume_with_replay(world, log, 'log "restricted"', grants=[])
+        p.resume_with_replay(world, log, 'requires events log "default"', grants=None)
+        text = p.serialize_replay_log(log)
+        restored = p.deserialize_replay_log(text)
+        self.assertEqual(p.serialize_replay_log(restored), text)
+        segments = restored["segments"]
+        self.assertEqual([s["grants"] for s in segments[:3]], [[], ["events", "witnesses"], []])
+        self.assertNotIn("grants", segments[3])
+        self.assertEqual(world, p.replay_world(restored))
+        segments[1]["grants"] = []
+        with self.assertRaises(cardinal.CapabilityError):
+            p.replay_world(restored)
+
     def test_failed_continuation(self):
         world, log = p.run_with_replay("")
         before = p.world_hash(world)
@@ -144,7 +189,9 @@ promote draw when evidence >= 0 with witness(a)""")
         with self.assertRaises(ValueError):
             p.deserialize_world(json.dumps(doc))
         _, log = p.run_with_replay("")
-        for field, bad in [("backing", None), ("events", "event"), ("witnesses", [1])]:
+        for field, bad in [("backing", None), ("events", "event"), ("witnesses", [1]),
+                           ("grants", None), ("grants", "events"), ("grants", [1]),
+                           ("grants", ["typo"])]:
             segment = dict(log["segments"][0], **{field: bad})
             with self.subTest(field=field), self.assertRaises(ValueError):
                 p.deserialize_replay_log(json.dumps(dict(log, segments=[segment])))

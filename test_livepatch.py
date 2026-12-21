@@ -91,6 +91,38 @@ def test():
     assert _verify_effects(base, broken, patch) == ["effect-mismatch: goron mithril-blade expected 2 got 0"]
     print("PASS net inventory verification")
 
+    source = ('source silver budget 20 on bell { draw silver x2 from source by tom } '
+              'on outer { emit bell tick {} draw silver x1 from source by tom }')
+    base_silver = cardinal.run(source)
+    header = 'amend pay layer L2 by tom origin user { '
+    draw = 'draw silver x1 from source by tom '
+    for body, amount in [
+        ('repeat 2 as i { ' + draw + '}', 2),
+        (draw + 'repeat 2 { ' + draw + '}', 3),
+        (draw + 'tick { emit bell }', 3),
+        ('tick 2 { emit outer }', 6),
+        (draw + 'repeat 0 { ' + draw + '} emit bell', 1),
+    ]:
+        trial = apply_live_patch(source, header + body + ' }')
+        assert trial.status == "promoted", trial.reasons
+        candidate = trial.world
+        patch = candidate.patches["pay"]
+        assert candidate.inventory["tom", "silver"] == amount
+        assert _verify_effects(base_silver, candidate, patch, source) == []
+        # Promotion alone cannot prove that repeat-only effects were checked.
+        broken = deepcopy(candidate)
+        del broken.inventory["tom", "silver"]
+        assert _verify_effects(base_silver, broken, patch, source) == [
+            f"effect-mismatch: tom silver expected {amount} got 0"]
+    print("PASS repeat-only, mixed, tick delivery and tampered balances")
+
+    # Resolve the count once at entry, not from either endpoint inventory.
+    trial = apply_live_patch(source, header + draw +
+        'repeat count(tom, silver) as i { propose i by tom as v[i] tick { emit bell } } }')
+    assert trial.status == "promoted", trial.reasons
+    assert "v0" in trial.world.proposals and trial.world.inventory["tom", "silver"] == 3
+    print("PASS dynamic count and indexed proposal inside amendment")
+
     assert cardinal.resume(base, scenario("pip")) is base
     assert base.proposals["c1"].status == "quarantined"
     before = deepcopy(base)

@@ -9,7 +9,7 @@ import unittest
 
 import persistence
 
-from cardinal import run
+from cardinal import ProgramError, run
 
 CLAIM = 'propose claim("dragon-slain-by-pip") by pip as c1'
 PROMOTE2 = "promote c1 when evidence >= 2 with witness(a), witness(b)"
@@ -58,18 +58,31 @@ class RegistrarTests(unittest.TestCase):
             self.assertEqual(persistence.world_hash(world), persistence.world_hash(direct))
 
 
+def missing_registrar(source, **inputs):
+    try:
+        run(source, **inputs)
+    except ProgramError as error:
+        assert str(error).startswith("missing-registrar:"), error
+        assert not error.world.facts
+    else:
+        raise AssertionError("legacy registration accepted")
+
+
 def test():
-    # P1: plain (unbound) witnesses cannot promote any more.
-    world = run(CLAIM + "\n" + PROMOTE2, witnesses=("a", "b"))
+    # V10 rejects legacy registrations at input. A registered but unbound
+    # witness must still be rejected at the evidence gate (P1).
+    missing_registrar(CLAIM + "\n" + PROMOTE2, witnesses=("a", "b"))
+    unbound = {name: bound(registrar=name) for name in ("a", "b")}
+    world = run(CLAIM + "\n" + PROMOTE2, witnesses=unbound)
     assert world.proposals["c1"].status == "quarantined", world.proposals["c1"].status
     assert codes(world) == ["unbound-evidence:"], codes(world)
     assert "no-binding" in world.errors[0].detail
     assert not world.facts
-    print("PASS P1 plain witnesses are unbound-evidence")
+    print("PASS P1 missing registrar rejected; empty about is unbound-evidence")
 
     # Normal case: witnesses bound to c1 promote and create the fact.
     world = run(CLAIM + "\n" + PROMOTE2,
-                witnesses={"a": bound("c1"), "b": bound("c1")})
+                witnesses={"a": bound("c1", registrar="a"), "b": bound("c1", registrar="b")})
     assert world.proposals["c1"].status == "promoted"
     assert world.facts["c1"] == 'claim("dragon-slain-by-pip")'
     print("PASS bound witnesses promote")
@@ -77,10 +90,12 @@ def test():
     # Expression binding: exact canonical expression promotes, mismatch does not.
     expr = 'claim("dragon-slain-by-pip")'
     world = run(CLAIM + "\n" + PROMOTE2,
-                witnesses={"a": bound("c1", expression=expr), "b": bound("c1", expression=expr)})
+                witnesses={name: bound("c1", registrar=name, expression=expr, claim=expr)
+                           for name in ("a", "b")})
     assert world.proposals["c1"].status == "promoted"
     world = run(CLAIM + "\n" + PROMOTE2,
-                witnesses={"a": bound("c1", expression='claim("other")'), "b": bound("c1")})
+                witnesses={"a": bound("c1", registrar="a", expression='claim("other")', claim=expr),
+                           "b": bound("c1", registrar="b")})
     assert world.proposals["c1"].status == "quarantined"
     assert codes(world) == ["unbound-evidence:"]
     assert "expression-mismatch" in world.errors[0].detail
@@ -89,7 +104,7 @@ def test():
 
     # P2: the proposer's own witness testimony is self-evidence.
     src = 'propose claim("x") by pip as c1\npromote c1 when evidence >= 2 with witness(pip), witness(a)'
-    world = run(src, witnesses={"pip": bound("c1"), "a": bound("c1")})
+    world = run(src, witnesses={"pip": bound("c1", registrar="clerk"), "a": bound("c1", registrar="a")})
     assert world.proposals["c1"].status == "quarantined"
     assert codes(world) == ["self-evidence:"], codes(world)
     assert not world.facts
@@ -97,59 +112,69 @@ def test():
 
     # Backing resolved to the proposer is self-evidence; bound backing works.
     src = 'propose claim("x") by pip as c1\npromote c1 when evidence >= 2 with backing(foo), witness(a)'
-    world = run(src, witnesses={"a": bound("c1")},
-                backing={"foo": {"source": "pip", "about": ("c1",)}})
+    world = run(src, witnesses={"a": bound("c1", registrar="a")},
+                backing={"foo": bound("c1", registrar="archivist", source="pip")})
     assert codes(world) == ["self-evidence:"], codes(world)
-    world = run(src, witnesses={"a": bound("c1")},
-                backing={"foo": {"source": "src1", "about": ("c1",)}})
+    world = run(src, witnesses={"a": bound("c1", registrar="a")},
+                backing={"foo": bound("c1", registrar="archivist", source="src1")})
     assert world.proposals["c1"].status == "promoted"
     print("PASS backing self-evidence rejected, bound backing promotes")
 
-    # P5: plain-string backing is unbound. P6: plain event registration is unbound.
-    world = run(src, witnesses={"a": bound("c1")}, backing={"foo": "src1"})
+    # P5/P6: distinguish missing registrars from missing target bindings.
+    missing_registrar(src, witnesses={"a": bound("c1", registrar="a")}, backing={"foo": "src1"})
+    world = run(src, witnesses={"a": bound("c1", registrar="a")},
+                backing={"foo": bound(registrar="src1", source="src1")})
     assert codes(world) == ["unbound-evidence:"], codes(world)
     src = 'propose claim("x") by pip as c1\npromote c1 when evidence >= 2 with log_ref(#ev), witness(a)'
-    world = run(src, witnesses={"a": bound("c1")}, events=("ev",))
+    missing_registrar(src, witnesses={"a": bound("c1", registrar="a")}, events=("ev",))
+    world = run(src, witnesses={"a": bound("c1", registrar="a")}, events={"ev": bound(registrar="ev")})
     assert codes(world) == ["unbound-evidence:"], codes(world)
-    world = run(src, witnesses={"a": bound("c1")}, events={"ev": bound("c1")})
+    world = run(src, witnesses={"a": bound("c1", registrar="a")}, events={"ev": bound("c1", registrar="ev")})
     assert world.proposals["c1"].status == "promoted"
-    print("PASS P5/P6 plain backing and log_ref are unbound, bound log_ref promotes")
+    print("PASS P5/P6 legacy and unbound backing/events rejected, bound log_ref promotes")
 
     # P3: a registration bound only to c1 cannot promote c2 (wrong-subject);
     # a registration explicitly bound to both targets may serve both.
     two = ('propose claim("king-alive") by pip as c1\npropose claim("king-dead") by pip as c2\n'
            "promote c1 when evidence >= 2 with witness(a), witness(b)\n"
            "promote c2 when evidence >= 2 with witness(a), witness(b)")
-    world = run(two, witnesses={"a": bound("c1"), "b": bound("c1")})
+    world = run(two, witnesses={"a": bound("c1", registrar="a"), "b": bound("c1", registrar="b")})
     assert world.proposals["c1"].status == "promoted"
     assert world.proposals["c2"].status == "quarantined"
     assert codes(world, "c2") == ["unbound-evidence:"]
     assert "wrong-subject" in [e.detail for e in world.errors if e.proposal == "c2"][0]
     assert "c2" not in world.facts
-    world = run(two, witnesses={"a": bound("c1", "c2"), "b": bound("c1", "c2")})
+    world = run(two, witnesses={"a": bound("c1", "c2", registrar="a"), "b": bound("c1", "c2", registrar="b")})
     assert world.proposals["c2"].status == "promoted"
     print("PASS P3 reuse across targets rejected unless explicitly bound to both")
 
     # P8: the amend L1 gate applies the same binding and self-evidence rules.
     amend = 'amend p1 layer L1 by pip origin ai with witness(a), witness(b) {\nlog "trial"\n}'
-    world = run(amend, witnesses=("a", "b"))
+    missing_registrar(amend, witnesses=("a", "b"))
+    world = run(amend, witnesses=unbound)
     assert world.patches["p1"].status == "quarantined"
     assert any("unbound-evidence:" in r for r in world.patches["p1"].reasons), world.patches["p1"].reasons
     amend_self = 'amend p1 layer L1 by pip origin ai with witness(pip), witness(a) {\nlog "trial"\n}'
-    world = run(amend_self, witnesses={"pip": bound("p1", expression='{ log "trial" }'), "a": bound("p1", expression='{ log "trial" }')})
+    trial = '{ log "trial" }'
+    world = run(amend_self, witnesses={"pip": bound("p1", registrar="clerk", expression=trial),
+                                       "a": bound("p1", registrar="a", expression=trial)})
     assert world.patches["p1"].status == "quarantined"
     assert any("self-evidence:" in r for r in world.patches["p1"].reasons), world.patches["p1"].reasons
-    world = run(amend, witnesses={"a": bound("p1", expression='{ log "trial" }'), "b": bound("p1", expression='{ log "trial" }')})
+    world = run(amend, witnesses={name: bound("p1", registrar=name, expression=trial)
+                                  for name in ("a", "b")})
     assert world.patches["p1"].status != "quarantined" or not any(
         "evidence" in r for r in world.patches["p1"].reasons), world.patches["p1"].reasons
     print("PASS P8 amend gate enforces binding and self-evidence")
 
-    # P4: mentioned material must belong to the proposer.
+    # P4: only an exact existence claim about the proposer's material counts.
     setup = 'setup {\n    hold pip sword x1\n}\n'
-    src = "gate threshold 1 " + setup + 'propose claim("armed with sword") by pip as c1\npromote c1 when evidence >= 1 with material(sword)'
+    src = "gate threshold 1 " + setup + 'propose claim("sword exists") by pip as c1\npromote c1 when evidence >= 1 with material(sword)'
     world = run(src)
     assert world.proposals["c1"].status == "promoted"
-    src = "gate threshold 1 " + setup + 'propose claim("armed with sword") by goron as c1\npromote c1 when evidence >= 1 with material(sword)'
+    unrelated = run(src.replace("sword exists", "armed with sword"))
+    assert unrelated.proposals["c1"].status == "quarantined"
+    assert codes(unrelated) == ["below-threshold:"]
+    src = "gate threshold 1 " + setup + 'propose claim("sword exists") by goron as c1\npromote c1 when evidence >= 1 with material(sword)'
     world = run(src)
     assert world.proposals["c1"].status == "quarantined"
     assert codes(world) == ["missing-evidence:"], codes(world)
@@ -158,15 +183,15 @@ def test():
     # P9 (kept): the same source across kinds counts once (duplicate-evidence:).
     src = ('propose claim("x") by pip as c1\n'
            "promote c1 when evidence >= 2 with backing(foo), witness(src1)")
-    world = run(src, witnesses={"src1": bound("c1")},
-                backing={"foo": {"source": "src1", "about": ("c1",)}})
+    world = run(src, witnesses={"src1": bound("c1", registrar="src1")},
+                backing={"foo": bound("c1", registrar="archivist", source="src1")})
     assert world.proposals["c1"].status == "quarantined"
     assert codes(world) == ["duplicate-evidence:"], codes(world)
     print("PASS P9 cross-kind duplicate still rejected")
 
     # Invariant: run() never mutates the host-supplied registry objects.
     witnesses = {"a": {"registrar": "a", "about": ("c1",)}, "b": {"registrar": "b", "about": ("c1",)}}
-    backing = {"foo": {"source": "src1", "about": ("c1",)}}
+    backing = {"foo": bound("c1", registrar="archivist", source="src1")}
     snapshot = copy.deepcopy((witnesses, backing))
     run(CLAIM + "\n" + PROMOTE2, witnesses=witnesses, backing=backing)
     assert (witnesses, backing) == snapshot
@@ -175,3 +200,4 @@ def test():
 
 if __name__ == "__main__":
     test()
+    unittest.main()

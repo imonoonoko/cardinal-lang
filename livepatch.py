@@ -1,5 +1,5 @@
 """Evaluate one Cardinal amendment and gate publication on the reference scenarios."""
-from collections import Counter
+from collections import Counter, deque
 from copy import deepcopy
 from pathlib import Path
 from dataclasses import dataclass
@@ -18,20 +18,54 @@ class LivePatchResult:
     reasons: list[str]
 
 
-def _verify_effects(base, candidate, patch, program_source="", *, procedures=None):
+def _verify_effects(base, candidate, patch, program_source="", *, procedures=None,
+                    handlers=None, bindings=()):
     delta = Counter()
     final_status = {}
     reasons = []
-    before = base.log
-    branches = (entry for entry in candidate.log[len(before):] if "branch" in entry)
+    log = candidate.log[len(base.log):]
+    branches = (entry for entry in log if "branch" in entry)
+    forges = (entry for entry in log if entry["statement"].split()[0] == "forge")
+    emits = (entry for entry in log if "event" in entry)
+    bindings = iter(bindings)
+    pending = deque()
+    delivering = False
+    iterations_left = candidate.usage["steps"] - base.usage["steps"]
 
-    forges = (entry for entry in candidate.log[len(before):] if entry["statement"].split()[0] == "forge")
+    def resolved(stmt):
+        raw, value = next(bindings, (None, None))
+        return value if raw == stmt.raw else None
 
     def inspect(statements):
+        nonlocal delivering, iterations_left
         for stmt in statements:
             args = stmt.args
-            if stmt.kind in ("view", "tick"):
+            if stmt.kind == "repeat":
+                expr, children = args
+                count = expr[2] if expr[0] == "int" else resolved(stmt)
+                if type(count) is not int or not 0 <= count <= iterations_left:
+                    reasons.append("effect-mismatch: missing or invalid repeat count")
+                    return
+                iterations_left -= count
+                for _ in range(count):
+                    inspect(children)
+                    if reasons:
+                        return
+            elif stmt.kind == "emit":
+                entry = next(emits, {})
+                if entry.get("statement") != stmt.raw or entry.get("event") != args[0]:
+                    reasons.append("effect-mismatch: missing or invalid emit log")
+                    return
+                pending.append(args[0])
+            elif stmt.kind in ("view", "tick"):
                 inspect(args[-1])
+                # Match the isolated trial queue. Only tick flushes it; handler
+                # emits join the tail and handler ticks cannot re-enter delivery.
+                if stmt.kind == "tick" and not delivering:
+                    delivering = True
+                    while pending and not reasons:
+                        inspect(handlers.get(pending.popleft(), ()))
+                    delivering = False
             elif stmt.kind == "if":
                 entry = next(branches, {})
                 if entry.get("statement") != stmt.raw or entry.get("branch") not in ("then", "else"):
@@ -55,8 +89,10 @@ def _verify_effects(base, candidate, patch, program_source="", *, procedures=Non
                     delta[actor, material] -= count
                 for material, count in products.items():
                     delta[actor, material] += count
-            elif stmt.kind == "propose" and args[2] not in candidate.proposals:
-                reasons.append(f"effect-mismatch: proposal {args[2]} missing")
+            elif stmt.kind == "propose":
+                pid = resolved(stmt) if stmt.proposal_index else args[2]
+                if pid not in candidate.proposals:
+                    reasons.append(f"effect-mismatch: proposal {pid} missing")
             elif stmt.kind in ("promote", "revive", "quarantine", "retract"):
                 final_status[args[0]] = {"promote": "promoted", "revive": "promoted",
                                          "quarantine": "quarantined", "retract": "retracted"}[stmt.kind]
@@ -65,13 +101,18 @@ def _verify_effects(base, candidate, patch, program_source="", *, procedures=Non
                 inspect(procedures[args[0]].args[-1])
 
     body = cardinal.Parser("\n".join(patch.body)).parse()
-    if procedures is None:
+    if procedures is None or handlers is None:
         declarations = list(cardinal.Parser(program_source).parse())
+        if handlers is None:
+            handlers = {stmt.args[0]: stmt.args[1] for stmt in declarations if stmt.kind == "on"}
+    if procedures is None:
         for applied in base.patches.values():
             if applied.status == "promoted":
                 declarations.extend(cardinal.Parser("\n".join(applied.body)).parse())
         procedures = {stmt.args[0]: stmt for stmt in (*declarations, *body) if stmt.kind == "proc"}
     inspect(body)
+    if next(bindings, None) is not None or next(emits, None) is not None:
+        reasons.append("effect-mismatch: unused trial binding or emit log")
     for pid, status in final_status.items():
         proposal = candidate.proposals.get(pid)
         if (proposal is None or proposal.status != status

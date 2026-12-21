@@ -143,11 +143,11 @@ class Effects(unittest.TestCase):
         self.assertNotIn('grants', saved)
         self.assertEqual(p.world_hash(p.deserialize_world(saved)), p.world_hash(world))
         recorded, log = p.run_with_replay(src, witnesses=PROOFS, grants=grants)
-        self.assertNotIn('grants', log['segments'][0])
+        self.assertEqual(log['segments'][0]['grants'], ['generation', 'witnesses'])
         self.assertEqual(world, recorded)
         self.assertEqual(world, p.replay_world(log))
         p.resume_with_replay(recorded, log, 'requires events log "next"', grants={'events'})
-        self.assertNotIn('grants', log['segments'][1])
+        self.assertEqual(log['segments'][1]['grants'], ['events'])
         self.assertEqual(recorded, p.replay_world(log))
 
     def test_addresses(self):

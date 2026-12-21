@@ -9,7 +9,7 @@ else:
     import cardinal
 
 _spec = importlib.util.spec_from_file_location(
-    "cardinal_core", Path(__file__).resolve().parents[1] / "mod/cardinal_core.py")
+    "cardinal_core", Path(__file__).resolve().parent / "host-examples/mod/cardinal_core.py")
 _module = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_module)
 CardinalCore = _module.CardinalCore

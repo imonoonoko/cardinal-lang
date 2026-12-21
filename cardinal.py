@@ -307,7 +307,8 @@ def _normalize_binding(binding):
         about = ()
     if isinstance(about, str):
         about = (about,)
-    result = {"about": tuple(about), "expression": binding.get("expression")}
+    # Target IDs are a set for binding; their input order must not reach provenance.
+    result = {"about": tuple(sorted(about)), "expression": binding.get("expression")}
     registrar = binding.get("registrar")
     if type(registrar) is not str or not registrar.strip():
         raise ValueError("missing-registrar: supply the authenticated registrar")
@@ -2435,6 +2436,7 @@ class _Checker:
 
         self.handlers = {}
         self.in_amend = False
+        self.amend_bindings = None
         self.queue = []
         self.delivering = False
         self.program_env = _Environment()
@@ -3777,6 +3779,8 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
             raise TypeError(f"line {stmt.line}: repeat-count: expected int")
         if count < 0:
             raise ProgramError(f"line {stmt.line}: repeat-count: negative count {count}")
+        if checker.amend_bindings is not None and expr[0] != "int":
+            checker.amend_bindings.append((stmt.raw, count))
         for i in range(count):
             _charge(world, checker.limits, "steps", line=stmt.line)
             local = env.copy()
@@ -3869,6 +3873,8 @@ def _execute_statement(stmt, index, world, events, witnesses, backing, numbered_
         expr, actor, pid = stmt.args
         if stmt.proposal_index:
             pid = _indexed_name(stmt, checker, env)
+            if checker.amend_bindings is not None:
+                checker.amend_bindings.append((stmt.raw, pid))
         if pid in world.proposals:
             raise ProgramError(f"line {line}: repeated proposal {pid}")
         world.proposals[pid] = Proposal(
@@ -4249,6 +4255,9 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
             patch_checker.prepare_rendering(body)
             patch_checker.handlers = checker.handlers
             patch_checker.in_amend = True
+            # Trial-only resolutions: do not re-evaluate expressions on the final
+            # world or change steps, RNG state, or the persistent log.
+            patch_checker.amend_bindings = []
             patch_checker.program_env = checker.program_env
             patch_checker.module = checker.module
             patch_checker.actors.update(checker.actors)
@@ -4306,7 +4315,9 @@ def _execute_amend(stmt, world, events, witnesses, backing, numbered_instances, 
                     from . import livepatch
                 else:
                     import livepatch
-                patch.reasons.extend(livepatch._verify_effects(world, trial, patch, procedures=patch_checker.procs))
+                patch.reasons.extend(livepatch._verify_effects(
+                    world, trial, patch, procedures=patch_checker.procs,
+                    handlers=patch_checker.handlers, bindings=patch_checker.amend_bindings))
                 if not patch.reasons and patch.layer != "L3":
                     try:
                         passed = livepatch._reference_regression(trial, world, checker.grants)
