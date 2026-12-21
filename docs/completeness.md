@@ -1,7 +1,7 @@
 # Cardinal言語 完全性チェックリストと革新性の棚卸し（2026-12-06 初版／2026-12-09 再採点）
 
 目的：ユーザーの追加要件「プログラミング言語に必要な事を抜かさないように、かつ革新的な言語として」を受け、(1) 言語として必要な要素の網羅チェックと Cardinal の現状分類、(2) 革新性として主張できる要素の棚卸し、を行う。
-方法：SPEC.md（v10.0）、PHILOSOPHY.md、および本リポジトリの実装（cardinal.py 4485行、livepatch.py、persistence.py、formatter.py、repl.py、mod_runtime.py）とテスト群（test_*.py 41本・304件、run_scenarios 等、全件 PASS を v10.0 同期時に実測）を照合した。評点そのものは 2026-12-10 の再採点（SPEC v9.2 基準）のままで、v9.3／v10.0 の変更で評点が動く項目はない。なお、#6・#11・#24・#25・#30・#32・#33・#43・#44・#45・#51 の根拠には開発treeにのみ存在するテスト・ファイル（test_intentional_limits、test_error_semantics、library_manifest.py、test_no_io、test_api_surface、test_no_debugger、test_no_assert、crosscheck_sim、gen_docs.py、gemini_provider.py 等）が含まれ、これらは本リポジトリには同梱されない。
+方法：SPEC.md（v10.0）、PHILOSOPHY.md、および本リポジトリの実装（cardinal.py 4485行、livepatch.py、persistence.py、formatter.py、repl.py、mod_runtime.py）とテスト群（test_*.py 41本・304件、run_scenarios 等、全件 PASS を v10.0 同期時に実測）を照合した。評点そのものは 2026-12-10 の再採点（SPEC v9.2 基準）のままで、v9.3／v10.0 の変更で評点が動く項目はない。なお、#6・#11・#24・#25・#30・#32・#33・#43・#44・#45・#51 の根拠に含まれるテスト・ファイルのうち、test_intentional_limits、test_error_semantics、library_manifest.py、test_no_io、test_api_surface、test_no_debugger、test_no_assert、gen_docs.py は2026-12-21に本リポジトリへ同梱された。crosscheck_sim（私有simとの照合）とgemini_provider.py（ローカル接続用）は同梱されない。
 時点：再開キュー第1〜6歩、統合キュー N1〜N11、残件キュー P1・S1・S2・S4、T系（文法の形式的定義・字句規則）、U1〜U7（計算機能強化）、修正キュー R1 が全て完了し、SPEC は v9.0（LANGUAGE_VERSION (9,0)）。本書の分類はこの現行実態に基づく。旧版（SPEC v0.5 基準、第3歩完了時点）との評点対照は第1部の末尾に残す。本書の再採点自体が、CLAUDE_REVIEW_20261206 の提言「チェックリストも現行版に更新」の実施である。
 
 分類の凡例：

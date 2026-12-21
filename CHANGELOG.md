@@ -17,6 +17,23 @@ Version correspondence (three different numbers, do not confuse them):
 
 ## [Unreleased]
 
+### Synced from the development tree (2026-12-21)
+
+- SPEC v10.0 P1 addendum (2026-12-15): evidence `about` ordering
+  normalization, per-segment recorded `grants` on replay (empty list vs
+  absent distinguished), `listof` nested-row persistence, amend effect
+  verification, and evidence-binding regression checks. The stale
+  "replay grants are None" sentence is corrected.
+- Previously unbundled tests and tools are now included:
+  test_api_surface, test_docs_freshness, test_error_semantics,
+  test_intentional_limits, test_library_manifest, test_no_assert,
+  test_no_automigration, test_no_debugger, test_no_io,
+  test_no_let_annotation, bench_lightness, gen_docs (+ generated
+  REFERENCE_INDEX.md), library_manifest. Host-specific helpers
+  (crosscheck against the private sim, the local Gemini connector
+  provider) remain unbundled.
+- v10.0 certification remains withheld; this sync does not change that.
+
 ### Known gaps (tracked, not hidden)
 
 - The root of trust lives outside the language: evidence registries are
